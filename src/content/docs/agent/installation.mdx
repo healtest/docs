@@ -1,0 +1,263 @@
+---
+title: Agent Installation Guide
+description: Deploy ghcr.io/healtest/chaos-agent on Linux amd64 and arm64 hosts via Docker, Docker Compose, or native systemd with full environment variable and config.yaml reference.
+---
+
+[`HealTest/chaos-agent`](https://github.com/HealTest/chaos-agent) (Apache 2.0) is the lightweight Linux edge daemon that connects outbound over encrypted WebSocket (`wss://`) to `/ws/agent`, runs multi-protocol synthetic probes, and executes safety-fused network, BGP, L7, and host resource faults.
+
+Pre-built multi-architecture container images (`linux/amd64` and `linux/arm64`) are published to **`ghcr.io/healtest/chaos-agent`** with sensible defaults baked into `/app/config.yaml`, so no external configuration mount is required for standard deployments.
+
+## Supported Platforms & Kernel Requirements
+
+- **Architectures:** Linux `amd64` (`x86_64`) and `arm64` (`aarch64`, including Raspberry Pi 5 and ARM64 cloud VMs).
+- **Required Linux Kernel / CLI Tools:**
+  - `iproute2` (`tc`) with kernel modules `sch_netem`, `sch_tbf`, `sch_prio`, and `cls_u32` for latency, jitter, packet loss, corruption, duplication, and bandwidth throttling.
+  - `iptables` (Netfilter `filter` and `nat` tables) for traffic drops, C2 control-plane preservation, DNS blocking/NXDOMAIN redirection, and port-scoped TCP faults.
+  - `iputils-ping` (`ping`) and optional `traceroute` for ICMP probing and hop-by-hop path tracing.
+- **Optional FRRouting Integration:** `vtysh` (either installed on the host or accessible inside a `router-1` container via Docker) for BGP peer shutdown, restoration, and convergence benchmarking.
+- **Container Image Runtime Assets:** `ghcr.io/healtest/chaos-agent` ships on `debian:bookworm-slim` with `ca-certificates` (`/etc/ssl/certs/ca-certificates.crt`), `iputils-ping`, `iptables`, `iproute2`, `docker.io`, and baked `/app/config.yaml`.
+
+## Deployment Methods
+
+Every deployment method below defaults to encrypted `wss://` transport and reads credentials from environment variables or a `0600` environment file—never hardcode API tokens in command histories, Compose files, or Git repositories.
+
+### 1. Single `docker run` Command
+
+#### Least-Privilege Mode (Recommended for Network, Host & L7 Faults)
+
+Grant strictly `NET_ADMIN` and `NET_RAW` capabilities without `--privileged`:
+
+```bash
+export HEALTEST_API_KEY="<YOUR_AGENT_API_KEY>"
+
+docker run -d \
+  --name healtest-agent \
+  --cap-add=NET_ADMIN \
+  --cap-add=NET_RAW \
+  --network=host \
+  --restart=unless-stopped \
+  -e C2_URL="wss://c2.example.com/ws/agent" \
+  -e HEALTEST_API_KEY="${HEALTEST_API_KEY}" \
+  -e AGENT_NAME="edge-node-1" \
+  -e TARGET_IP="9.9.9.9" \
+  -e DEFAULT_SAFETY_FUSE_SEC="15" \
+  -e DISCONNECT_ROLLBACK_SEC="15" \
+  ghcr.io/healtest/chaos-agent:v0.1.0
+```
+
+#### FRR Container Control Mode (`--privileged` + Docker Socket)
+
+When orchestrating containerized FRRouting routers (`docker exec router-1 vtysh`) or running under container runtimes that block `tc`/`iptables` inside non-privileged namespaces, use `--privileged` and mount the Docker socket:
+
+```bash
+export HEALTEST_API_KEY="<YOUR_AGENT_API_KEY>"
+
+docker run -d \
+  --name healtest-agent \
+  --privileged \
+  --network=host \
+  --restart=unless-stopped \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -e C2_URL="wss://c2.example.com/ws/agent" \
+  -e HEALTEST_API_KEY="${HEALTEST_API_KEY}" \
+  -e AGENT_NAME="bgp-edge-1" \
+  -e TARGET_IP="10.10.10.254" \
+  -e BGP_ASN="65001" \
+  -e BGP_PEER="10.10.10.12" \
+  ghcr.io/healtest/chaos-agent:v0.1.0
+```
+
+:::caution[Docker Socket Scope]
+Mounting `/var/run/docker.sock` grants container-engine control on the host. Reserve this mode for dedicated lab or router hosts; prefer `--cap-add=NET_ADMIN --cap-add=NET_RAW` everywhere else.
+:::
+
+### 2. Docker Compose (`docker-compose.yml`)
+
+Because `/app/config.yaml` is baked into the image, zero bind mounts are required. Uncomment the volume entries only when supplying a custom `config.yaml` or private TLS CA bundle:
+
+```yaml title="docker-compose.yml"
+services:
+  chaos-agent:
+    image: ghcr.io/healtest/chaos-agent:v0.1.0
+    container_name: healtest-agent
+    network_mode: host
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    environment:
+      C2_URL: "wss://c2.example.com/ws/agent"
+      HEALTEST_API_KEY: "${HEALTEST_API_KEY:?Set HEALTEST_API_KEY in .env}"
+      AGENT_NAME: "edge-node-1"
+      TARGET_IP: "9.9.9.9"
+      PROBE_TYPE: "icmp"
+      ALLOW_INSECURE_WS: "false"
+      ANONYMIZE_LOCAL_IP: "false"
+      DEFAULT_SAFETY_FUSE_SEC: "15"
+      DISCONNECT_ROLLBACK_SEC: "15"
+      # Optional: private TLS CA bundle
+      # CA_CERT_PATH: "/etc/healtest/ca.pem"
+    # volumes:
+    #   - ./config.yaml:/app/config.yaml:ro
+    #   - ./custom-ca.pem:/etc/healtest/ca.pem:ro
+```
+
+Create a `0600` `.env` file alongside `docker-compose.yml` containing `HEALTEST_API_KEY=<YOUR_AGENT_API_KEY>`, then start the agent:
+
+```bash
+chmod 600 .env
+docker compose up -d
+docker compose logs -f chaos-agent
+```
+
+### 3. Native Linux `systemd` Service
+
+For bare-metal Linux hosts and VMs without Docker, build or install the static Go binary from [`HealTest/chaos-agent`](https://github.com/HealTest/chaos-agent) to `/usr/local/bin/healtest-agent` and run it under `systemd` with scoped ambient capabilities.
+
+#### Create the Protected Environment File
+
+```bash
+sudo install -d -m 0750 /etc/healtest
+sudo tee /etc/healtest/agent.env >/dev/null <<'EOF'
+C2_URL=wss://c2.example.com/ws/agent
+HEALTEST_API_KEY=<YOUR_AGENT_API_KEY>
+AGENT_NAME=edge-node-1
+TARGET_IP=9.9.9.9
+TARGETS=9.9.9.9,8.8.8.8
+PROBE_TYPE=icmp
+ALLOW_INSECURE_WS=false
+ANONYMIZE_LOCAL_IP=false
+DEFAULT_SAFETY_FUSE_SEC=15
+DISCONNECT_ROLLBACK_SEC=15
+EOF
+sudo chown root:root /etc/healtest/agent.env
+sudo chmod 600 /etc/healtest/agent.env
+```
+
+#### Install the `systemd` Unit File
+
+```ini title="/etc/systemd/system/healtest-agent.service"
+[Unit]
+Description=HealTest Chaos Agent
+Documentation=https://docs.healtest.dev/agent/installation/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/healtest-agent
+EnvironmentFile=/etc/healtest/agent.env
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/tmp
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable and verify the service:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now healtest-agent
+sudo systemctl status healtest-agent
+sudo journalctl -u healtest-agent -f
+```
+
+:::tip[Graceful Rollback on Stop]
+`KillSignal=SIGTERM` ensures `healtest-agent` immediately rolls back all active faults (`reason: "signal_shutdown"`), sends a normal WebSocket close frame within `2s`, and exits `0` during service restarts or host reboots.
+:::
+
+## Configuration & Environment Variable Reference
+
+`chaos-agent` resolves runtime configuration in strict precedence order:
+
+1. **CLI flags** (`--config <path>`, `--allow-insecure-ws`, `--k8s`)
+2. **Environment variables** (explicitly override YAML values)
+3. **YAML config file** (`CONFIG_PATH`, `./config.yaml`, or `/app/config.yaml`)
+4. **Built-in defaults**
+
+### Environment Variables
+
+| Variable / Flag | Default | Description |
+| :--- | :--- | :--- |
+| `C2_URL` *(alias `HEALTEST_C2_URL`)* | `wss://127.0.0.1:8080/ws/agent` | Control-plane WebSocket endpoint. Plaintext `ws://` is rejected unless `ALLOW_INSECURE_WS=true` |
+| `C2_API_KEY` / `HEALTEST_API_KEY` | *(required)* | Agent-scoped `ht_live_...` API key sent as `Authorization: Bearer` and `X-API-Key`. `C2_API_KEY` takes precedence if both are set; agent exits immediately if unset |
+| `AGENT_NAME` | `active-node-1` | Unique agent identifier reported as `agent_id` and `agent_name` |
+| `TARGET_IP` | `8.8.8.8` | Primary synthetic probe target; prepended ahead of `TARGETS` / YAML `targets` |
+| `TARGETS` | `8.8.8.8,8.8.4.4,9.9.9.9` | Comma-separated list replacing YAML `targets` (secondary targets probe every 3rd tick / `6s`) |
+| `PROBE_TYPE` | `icmp` | Synthetic probe protocol: `icmp`, `tcp`, `http` (`https` normalizes to `http`), or `dns` |
+| `PROBE_PORT` | `0` | Target port override (`0` uses protocol default: `443` TCP/HTTPS, `80` HTTP, `53` DNS) |
+| `BGP_ASN` | `65001` | Local FRRouting BGP autonomous system number used by `vtysh` commands |
+| `BGP_PEER` | `10.10.10.12` | Default FRRouting BGP neighbor IP for `drop_bgp_peer`, `restore_bgp_peer`, and `flap_bgp_route` |
+| `AGENT_IP` | `127.0.0.1` | Host IP metadata reported in `AgentHello` for mesh peering (omitted when `ANONYMIZE_LOCAL_IP=true`) |
+| `AGENT_REGION` | `local-node` | Logical region label reported in `AgentHello` |
+| `CA_CERT_PATH` | *(unset)* | Path to a custom PEM CA bundle merged into the system root pool for TLS 1.2+ `wss://` verification |
+| `ANONYMIZE_LOCAL_IP` | `false` | Set `true` to strip local IP (`ip`) from registration frames for edge privacy compliance |
+| `ALLOW_INSECURE_WS` / `--allow-insecure-ws` | `false` | Opt in to plaintext `ws://` strictly for local development or isolated sandbox labs |
+| `DEFAULT_SAFETY_FUSE_SEC` | `15` | Default local auto-rollback window in seconds when a command omits `duration_sec`. Fails closed to `15` if set to `0` unless `ALLOW_UNBOUNDED_FAULTS=true` |
+| `DISCONNECT_ROLLBACK_SEC` | `15` | Maximum seconds to wait before rolling back all active faults if the C2 WebSocket disconnects |
+| `ALLOW_UNBOUNDED_FAULTS` | `false` | Must be `true` alongside `DEFAULT_SAFETY_FUSE_SEC=0` to allow unbounded (`duration_sec: 0`) faults |
+| `CONFIG_PATH` / `--config` | `./config.yaml` or `/app/config.yaml` | Optional YAML configuration file path |
+| `CHAOS_DISK_DIR` | `/tmp/healtest-chaos-fill` | Managed scratch directory for `fill_disk` and `stress_disk_io` (system paths `/`, `/etc`, `/usr`, `/var/lib`, `/boot`, `/home` are rejected) |
+| `ALLOWED_KILL_PROCESSES` | *(empty — fail closed)* | Comma-separated process names opted in locally for `kill_process` (never overrides the hardcoded critical-daemon denylist) |
+| `AGENT_MODE` / `--k8s` | `host` | Set `kubernetes` (or `--k8s`) to enable the optional Kubernetes fault runner (`host` initializes zero K8s clients). Pair with `K8S_ALLOWED_NAMESPACES`, `K8S_CLUSTER_NAME`, and Downward API `POD_NAME` / `POD_NAMESPACE` / `NODE_NAME` |
+
+### `config.yaml` Schema
+
+All YAML keys map directly to `AgentConfig` and can be overridden individually by environment variables:
+
+```yaml title="config.yaml"
+agent_name: "active-node-1"
+targets:
+  - "8.8.8.8"
+  - "8.8.4.4"
+  - "9.9.9.9"
+bgp_asn: 65001
+bgp_peer: "10.10.10.12"
+ip: "127.0.0.1"
+port: 0
+region: "local-node"
+probe_type: "icmp"
+probe_port: 0
+anonymize_local_ip: false
+allowed_kill_processes: []
+```
+
+## Upgrading & Image Pinning
+
+Multi-architecture images at `ghcr.io/healtest/chaos-agent` follow four tag tiers:
+
+| Tag Format | Example | Recommended Use |
+| :--- | :--- | :--- |
+| Immutable SemVer | `v0.1.0`, `0.1.0` | **Recommended for staging and production**—deterministic releases |
+| Floating Minor | `0.1` | Receives backward-compatible patch fixes automatically |
+| Commit SHA | `sha-<short>` | Strict digest-auditable CI/CD pinning |
+| Default Branch | `latest` | Sandbox evaluation and tracking the latest verified `main` build |
+
+### Verify Multi-Arch Manifests
+
+Before pinning a release tag on mixed `amd64` and `arm64` (Raspberry Pi 5) fleets, verify that both architectures exist in the OCI manifest list:
+
+```bash
+docker buildx imagetools inspect ghcr.io/healtest/chaos-agent:v0.1.0
+```
+
+### Zero-Orphan Rolling Upgrade
+
+1. Pull the pinned target tag (`docker pull ghcr.io/healtest/chaos-agent:v0.1.0`).
+2. Stop the running container or `systemd` unit with `SIGTERM` (`docker stop healtest-agent` / `systemctl restart healtest-agent`) so any live fault rolls back gracefully (`reason: "signal_shutdown"`).
+3. Start the upgraded version—on boot, `chaos-agent` runs `startup_orphan_cleanup` before dialing C2 to guarantee zero leftover `tc`, `iptables`, or FRR rules.
+
+## Next Steps
+
+- Audit every WebSocket JSON frame and action in the [Wire Protocol Reference](/agent/wire-protocol/).
+- Test failover locally with the [2-Minute Sandbox Quickstart](/getting-started/quickstart/).
+- Review capabilities and safety fuses in the [Security & Safety Model](/security/safety-model/).
