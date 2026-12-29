@@ -1,0 +1,81 @@
+name: CI - Build & Verify Docs
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Typecheck, Build & Link Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 26 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Verify Zero Private Repository References
+        run: |
+          if grep -rn "HealTest/core" src astro.config.mjs public; then
+            echo "ERROR: Private repository reference found in public docs."
+            exit 1
+          fi
+
+      - name: Build Site (astro check + Starlight + Pagefind + starlight-links-validator)
+        env:
+          ASTRO_TELEMETRY_DISABLED: '1'
+        run: npm run build
+
+      - name: Verify Zero External Font CDN References
+        run: |
+          if grep -rnE "fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com" dist; then
+            echo "ERROR: External CDN asset reference found in built output."
+            exit 1
+          fi
+
+      - name: Check Built Internal Links (lychee)
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: --offline --root-dir "${{ github.workspace }}/dist" --no-progress --exclude-path "dist/pagefind" "dist/**/*.html"
+          fail: true
+
+      - name: Upload Pages Artifact (Optional GitHub Pages Deploy)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_GITHUB_PAGES == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist
+
+  deploy-pages:
+    name: Deploy to GitHub Pages (Optional)
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_GITHUB_PAGES == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy Static Site to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

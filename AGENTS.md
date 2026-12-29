@@ -10,7 +10,8 @@
 
 ## Directory Map (Target Phase 2 Layout)
 - `LICENSE` — MIT License (preserve untouched).
-- `astro.config.mjs` — Astro + `@astrojs/starlight` config (`site: 'https://docs.healtest.dev'`, sidebar structure, offline Pagefind search, link validation).
+- `astro.config.mjs` — Astro 7 + `@astrojs/starlight` config (`site: 'https://docs.healtest.dev'`, sidebar structure, offline Pagefind search, `starlight-links-validator`, `@fontsource-variable/geist` & `@fontsource-variable/geist-mono`).
+- `src/content.config.ts` — Astro content collection config using `docsLoader()` and `docsSchema()`.
 - `src/styles/surgical-noc.css` — Dark-first and light-inverted CSS custom properties matching `core/DESIGN.md`.
 - `src/assets/icon.svg` — Orthogonal dual-pillar + central healing-cross brand mark (sourced from `core/dashboard/public/icon.svg`).
 - `src/content/docs/` — Documentation pages:
