@@ -76,19 +76,19 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Chaos Agent',
-          items: [
-            { label: 'Agent Installation Guide', slug: 'agent/installation' },
-            { label: 'Wire Protocol Reference', slug: 'agent/wire-protocol' },
-          ],
-        },
-        {
           label: 'Security & Safety',
           items: [
             {
               label: 'Security & Safety Model',
               slug: 'security/safety-model',
             },
+          ],
+        },
+        {
+          label: 'Chaos Agent',
+          items: [
+            { label: 'Agent Installation Guide', slug: 'agent/installation' },
+            { label: 'Wire Protocol Reference', slug: 'agent/wire-protocol' },
           ],
         },
         {

@@ -1,19 +1,137 @@
 ---
 title: Security & Safety Model
-description: Outbound-only wss:// transport, least-privilege Linux capabilities, autonomous safety fuses, and chaos governance guardrails.
-sidebar:
-  badge:
-    text: Preview
-    variant: note
+description: Authoritative security architecture, Linux capability boundaries, blast-radius governance guardrails, 15-second autonomous safety fuse, RBAC, and cryptographic protections for HealTest.
 ---
 
-:::note[Expanded Guide In Progress]
-A full security and threat-model deep dive (capability audit matrix, `127.0.0.0/8` & `::1/128` loopback denylists, maintenance windows, RBAC permissions, and FRRouting GPL-2.0 isolation) is being expanded. In the meantime, see [`HealTest/chaos-agent` `SECURITY.md`](https://github.com/HealTest/chaos-agent/blob/main/SECURITY.md) for the current agent threat model.
+Deploying a network and host fault-injection daemon onto Linux infrastructure demands verifiable, defense-in-depth controls. Every safeguard documented on this page reflects implemented controls in the HealTest Control Plane and the open-source Apache 2.0 [`HealTest/chaos-agent`](https://github.com/HealTest/chaos-agent) daemon—designed so faults remain strictly scoped, auditable, and self-reverting even if operators lose connectivity.
+
+---
+
+## 1. Zero-Inbound Network Model
+
+Target nodes running `chaos-agent` **never open inbound listening control ports**. All command dispatch and telemetry streaming flow over a single persistent **outbound** WebSocket connection initiated by the agent to `/ws/agent`:
+
+- **Encrypted Transport by Default (`wss://`):** `chaos-agent` enforces minimum **TLS 1.2** (`tls.VersionTLS12`) using system root certificates (`/etc/ssl/certs/ca-certificates.crt`). Plaintext `ws://` connections are **refused at startup** unless explicitly enabled via `ALLOW_INSECURE_WS=true` or `--allow-insecure-ws` strictly for isolated local lab evaluation.
+- **Custom Enterprise CA Pinning (`CA_CERT_PATH`):** Private PKI deployments can mount a PEM CA bundle via `CA_CERT_PATH`; the agent appends it to the system trust pool without disabling certificate verification.
+- **Control-Plane TLS & HSTS Enforcement (`HEALTEST_REQUIRE_TLS=true`):** Enables TLS-required posture (`--tls-cert`/`--tls-key` or `TLS_CERT_PATH`/`TLS_KEY_PATH`), sets `Strict-Transport-Security: max-age=63072000; includeSubDomains`, and enforces `Secure` session cookies.
+- **Strict Origin & CSRF Protection (`HEALTEST_ALLOWED_ORIGINS`):** When configured, the Control Plane restricts CORS, mutating browser requests, and browser WebSockets to exact allowlisted origins, paired with `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` on API responses.
+
+---
+
+## 2. Linux Capabilities & Privilege Boundaries
+
+HealTest follows least-privilege runtime boundaries. Standard Linux network, host, and L7 faults do **not** require `--privileged` containers.
+
+| Fault / Probe Category | OS / Runtime Mechanism | Minimum Privilege Required | Built-In Boundary |
+| :--- | :--- | :--- | :--- |
+| **Network Impairment & Drops** (`tc netem`, `tc tbf`, `iptables`) | `iproute2` (`tc`) & Netfilter (`iptables`) | `CAP_NET_ADMIN` | Target sanitization rejects shell metacharacters; C2 control-plane `ACCEPT` rule preserved first |
+| **Synthetic Probes & Path Tracing** (`icmp`, `traceroute`) | `ping` / `traceroute` raw sockets | `CAP_NET_RAW` | Bounded probe timeouts (`1s`–`3s`) and `maxHops <= 15`; `tcp`/`http`/`dns` use standard Go sockets |
+| **L7 Dependency Faults** (`dns_mode: "nxdomain"`, `inject_tcp_fault`) | Pure-Go RFC 1035 responder + tagged `iptables` (`healtest-l7-dns`, `healtest-l7-tcp`) | `CAP_NET_ADMIN` | Blocks SSH port `22` and active C2 host:port; deterministic tag-based cleanup |
+| **FRRouting BGP Control** (`simulate_primary_link_cut`, `drop_bgp_peer`, `flap_bgp_route`) | CLI-only `vtysh` subprocesses | Local `vtysh` access, or `--privileged` + Docker socket for containerized routers | Never links FRR libraries; CLI execution only |
+| **Pure-Go Host Resource Chaos** (`stress_cpu`, `stress_memory`, `stress_disk_io`, `fill_disk`) | Native Go worker goroutines (zero `stress-ng` binary) | Unprivileged user | Immutable `<= 85%` RAM safety cap; `fill_disk` restricted to validated non-system `CHAOS_DISK_DIR` with `>= 10%` or `256 MB` free-space floor |
+| **Process Termination** (`kill_process`) | OS `SIGTERM` / `SIGKILL` | Signal permission on target UID | **Fail-closed by default** (`ALLOWED_KILL_PROCESSES` empty rejects all kills); hardcoded immutable critical-daemon denylist |
+| **Optional Kubernetes Mode** (`AGENT_MODE=kubernetes` / `--k8s`) | K8s API + cgroup v2 `cgroup.freeze` + pod netns `tc netem` | Disabled by default (`AGENT_MODE=host` initializes zero K8s clients); least-privilege DaemonSet RBAC when opted in | Immutable denylist rejects `kube-system`, `kube-public`, `kube-node-lease`, self pod, and `hostNetwork` netem |
+
+:::danger[Immutable Critical-Process Denylist]
+Even if an administrator explicitly populates `ALLOWED_KILL_PROCESSES`, `chaos-agent` unconditionally blocks PID `<= 1`, its own PID, its parent PID, and critical infrastructure daemons (`init`, `systemd`, `sshd`, `dockerd`, `containerd`, `containerd-shim`, `kubelet`, `chaos-agent`, `healtest-c2`, `c2-server`, `zebra`, `bgpd`, `isisd`, `watchfrr`). The Control Plane independently enforces immutable server-side protected processes (`init`, `systemd`, `sshd`, `dockerd`, `containerd`, `healtest-c2`, `chaos-agent`).
 :::
 
-## Core Safety Guarantees
+See the [Agent Installation Guide](/agent/installation/) for least-privilege Docker (`--cap-add=NET_ADMIN --cap-add=NET_RAW`), Compose, and `systemd` unit configurations.
 
-- **Outbound-Only Encrypted Control Channel:** `chaos-agent` initiates outbound `wss://` WebSocket connections to `/ws/agent` using TLS 1.2+ and scoped `ht_live_...` Bearer/`X-API-Key` credentials—zero inbound ports are opened on target hosts. Plaintext `ws://` is rejected by default unless explicitly opted in via `ALLOW_INSECURE_WS=true`.
-- **Autonomous Dead-Man's Switch (`DEFAULT_SAFETY_FUSE_SEC=15`):** Every destructive fault arms a local rollback timer inside `SafetyFuseManager`. If the Control Plane disconnects during an active fault, the agent rolls back all active rules within `DISCONNECT_ROLLBACK_SEC` (default `15s`) and flushes a `RollbackAck` upon reconnect.
-- **Management-Plane Self-Preservation:** Before applying `iptables`-mutating faults, the agent inserts an explicit `ACCEPT` rule for the active C2 host and port and refuses port-scoped TCP faults targeting the C2 endpoint or SSH port `22`.
-- **Least-Privilege Capabilities:** Standard network faults require only `CAP_NET_ADMIN` and `CAP_NET_RAW`. See the [Agent Installation Guide](/agent/installation/) for Docker, Compose, and `systemd` hardening examples.
+---
+
+## 3. Multi-Layer Blast-Radius Guardrails
+
+Before any `FaultCommand` is dispatched over `/ws/agent`, the Control Plane evaluates the organization's `GovernancePolicy` (`/api/governance/policy`, configured in `/settings/compliance`):
+
+| Guardrail Layer | Policy Field / Code | Enforcement Behavior |
+| :--- | :--- | :--- |
+| **Immutable Loopback Denylist** | `protected_cidrs` (`PROTECTED_CIDR`) | `127.0.0.0/8` and `::1/128` are injected automatically and **cannot be removed** via API or UI |
+| **Custom Protected CIDRs** | `protected_cidrs` (`PROTECTED_CIDR`) | Blocks fault injection and synthetic probe targets (preventing SSRF against sensitive internal subnets) |
+| **Strict Target & Agent Allowlists** | `allowlist_enabled`, `allowed_targets`, `allowed_agents` (`ALLOWLIST_DENIED`) | When enabled, denies any target IP/CIDR/host or agent name not explicitly allowlisted |
+| **Max Concurrent Agents Cap** | `max_concurrent_agents` (`BLAST_RADIUS_EXCEEDED`) | Caps simultaneous affected agents; blocks `ALL` broadcasts when connected agents exceed the limit |
+| **Host & L7 Safety Caps** | `max_cpu_pct` (`10–95`, default `85`), `max_memory_pct` (`10–85`, default `80`), `max_disk_fill_mb` (`64–10240`, default `1024`), `max_host_fault_duration_sec` (default `300`, max `3600`) (`HOST_GUARDRAIL_EXCEEDED`) | Rejects host or L7 commands exceeding workspace ceilings before reaching any agent |
+| **Protected Processes & Ports** | `protected_processes` (`PROTECTED_PROCESS`), `protected_ports` default `[22]` (`PROTECTED_PORT`) | Prevents process termination on critical daemons and TCP fault injection on protected management ports (such as SSH `22`) |
+| **Kubernetes System Namespace Guard** | `PROTECTED_K8S_NAMESPACE` | Unconditionally rejects `kube-system`, `kube-public`, and `kube-node-lease` with zero override path |
+| **UTC Maintenance Windows** | `maintenance_enforced`, `maintenance_windows` (`OUTSIDE_MAINTENANCE_WINDOW`) | Restricts high-blast actions (`drop_all_traffic`, `drop_bgp_peer`, `simulate_primary_link_cut`, `inject_dns_failure`, `kill_process`, `fill_disk`, `stress_memory`, `inject_tcp_fault`, `k8s_pod_kill`, `k8s_container_pause`) to approved recurring UTC windows (including overnight windows crossing midnight) |
+| **Audited Emergency Overrides** | `allow_emergency_override` + `override_reason` | When enabled, allows an authorized operator to bypass an inactive maintenance window only by supplying a non-empty justification recorded verbatim in the tamper-evident audit chain |
+
+:::tip[Recovery Commands Are Never Blocked]
+Safe restoration and read-only diagnostic commands—`restore_traffic`, `restore_bgp_peer`, `trace_path`, `k8s_container_unpause`, `k8s_clear_pod_netem`, and every `clear_*` action—bypass governance checks, maintenance windows, workspace quotas, and fault rate limits unconditionally so operators can always recover immediately.
+:::
+
+---
+
+## 4. Autonomous Fail-Safe Rollback (The 15s Safety Fuse)
+
+HealTest assumes that a network fault can sever the very control channel used to dispatch it. Four coordinated local mechanisms inside `chaos-agent` prevent stranded hosts:
+
+1. **Management-Plane Self-Preservation (`ensureC2ControlPlanePreserved()`):** Prior to applying any `iptables`-mutating fault (`drop_all_traffic`, `packet_loss`, `inject_dns_failure`, `inject_tcp_fault`), the agent inserts `iptables -I OUTPUT 1 -d <c2Host> -p tcp --dport <c2Port> -j ACCEPT` and rejects port-scoped TCP faults targeting the active C2 endpoint or SSH port `22`.
+2. **Agent-Side Dead-Man's Switch (`DEFAULT_SAFETY_FUSE_SEC=15`):** Every destructive command arms or resets a local rollback timer in `SafetyFuseManager` using `cmd.duration_sec` or falling back to `DEFAULT_SAFETY_FUSE_SEC` (default `15s`). Setting `DEFAULT_SAFETY_FUSE_SEC=0` **fails closed to `15s`** unless `ALLOW_UNBOUNDED_FAULTS=true` is explicitly enabled on the host. When the timer expires, all registered cleanup hooks (`network`, `host_stress`, `host_disk`, `network_l7`, and `k8s` if enabled) run locally and emit a `RollbackAck` (`reason: "fuse_expired"`).
+3. **C2-Disconnect Auto-Rollback (`DISCONNECT_ROLLBACK_SEC=15`):** If `/ws/agent` drops while any fault is active, `SafetyFuseManager.OnC2Disconnected()` arms a rollback timer for `min(DISCONNECT_ROLLBACK_SEC, remainingFaultFuse)`. If connectivity does not return in time, all active faults roll back locally and a `RollbackAck` (`reason: "c2_disconnected"`) is queued in memory (up to 64 frames) and flushed automatically upon reconnection.
+4. **Graceful Shutdown & Startup Orphan Cleanup:** Receiving `SIGTERM` or `SIGINT` triggers immediate rollback (`reason: "signal_shutdown"`) and sends a clean RFC 6455 close frame within `2s`. On startup (including recovery after a hard `SIGKILL` or OOM termination), the agent runs `ensureC2ControlPlanePreserved()` followed by a full cleanup sweep (`reason: "startup_orphan_cleanup"`) before dialing the Control Plane.
+
+---
+
+## 5. Authentication, RBAC & Multi-Tenant Isolation
+
+### Isolated Authentication & Cryptographic Posture
+
+- **Isolated Auth Database:** Operator accounts, Argon2id password hashes, SHA-256 hashed sessions, TOTP 2FA secrets, organizations, RBAC memberships, and scoped API keys live in a dedicated authentication store (`AUTH_DB_PATH` SQLite with `PRAGMA secure_delete = ON` and `auto_vacuum = INCREMENTAL`, or `AUTH_DB_URL` PostgreSQL)—separated cleanly from operational telemetry (`DB_PATH` / `DB_URL`).
+- **Session Hardening:** Browser sessions issue a single strictly-necessary `healtest_session` `HttpOnly`, `SameSite=Lax` cookie (`24h` default or `5d` extended; `Secure` over TLS or `HEALTEST_COOKIE_SECURE=true`). Public routes (`/`, `/status`, `/privacy`, `/terms`, `/legal`, `/dpa`, `/refund`, `/login`, `/.well-known/security.txt`, `/api/health`) remain unauthenticated and set **zero cookies**.
+- **Disabled Self-Signup by Default:** Self-service registration (`/signup`) and email recovery routes return `403 Forbidden` unless `HEALTEST_ALLOW_SIGNUP=true` is explicitly configured.
+- **TOTP 2FA & Encryption at Rest (`HEALTEST_MASTER_KEY`):** Optional RFC 6238 TOTP 2FA secrets (with single-use recovery codes) and alert webhook URLs/secrets are encrypted at rest using **AES-256-GCM** backed by a 32-byte `HEALTEST_MASTER_KEY`.
+- **Tamper-Evident Audit Chain (`HEALTEST_AUDIT_HMAC_KEY`):** Every fault injection, governance denial, emergency override, rollback acknowledgment, and policy mutation is appended to a sequence-numbered SHA-256 hash chain with optional HMAC-SHA256 signing. See [Compliance & Observability](/guides/compliance-and-observability/#tamper-evident-audit-hash-chain).
+- **Strict Multi-Tenant `org_id` Isolation:** All telemetry, agents, governance policies, scenarios, alert rules, reports, and audit logs are partitioned by verified `org_id` from the authenticated session or scoped API key.
+
+### RBAC Role Matrix
+
+| Role | Read Telemetry, Topology, Reports & Audit Verification | Execute Faults, Scenarios, Target Changes & Game Days | Manage Governance, Privacy, Retention, Erasure, Alerts, Evidence Packs & API Keys | Workspace Ownership & Organization Admin |
+| :--- | :---: | :---: | :---: | :---: |
+| **`viewer`** | Allowed | Denied | Denied | Denied |
+| **`operator`** | Allowed | Allowed | Denied | Denied |
+| **`admin`** | Allowed | Allowed | Allowed | Workspace member & key management |
+| **`owner`** | Allowed | Allowed | Allowed | Full workspace ownership |
+
+### Scoped `ht_live_...` API Key Matrix
+
+API keys are minted per organization under `/settings/security`, prefixed with `ht_live_`, hashed at rest in the auth store, and displayed once on creation:
+
+| Scope | Permitted Endpoints & Operations | Least-Privilege Use Case |
+| :--- | :--- | :--- |
+| **`agent`** | Outbound WebSocket `/ws/agent` registration and telemetry/command streaming only | Deploying `chaos-agent` nodes (cannot invoke operator REST APIs) |
+| **`ci`** | `/api/ci/trigger`, `/api/ci/status`, read-only audit/report verification | Automated CI/CD Chaos Gate pipelines via `HEALTEST_API_KEY` env var |
+| **`admin`** | Full programmatic administrative API access scoped to the issuing organization | Automated governance configuration and scheduled compliance evidence exports |
+
+### Edge & Control-Plane Privacy Controls
+
+- **Edge IP Anonymization:** Setting `ANONYMIZE_LOCAL_IP=true` on `chaos-agent` strips the host's local IP address from `AgentHello` frames before they leave the node.
+- **Control-Plane GDPR Privacy Modes:** Workspaces choose between `STANDARD`, `ANONYMIZED` (IP masking outside `exempt_cidrs`), and `STRICT_PSEUDONYMIZED` (deterministic HMAC-SHA256 pseudonymization keyed by server-side `HEALTEST_PRIVACY_SALT`) with automated secret redaction across logs, SIEM feeds, and exports. See [Compliance & Observability](/guides/compliance-and-observability/#gdpr-privacy-retention-erasure--portability).
+
+---
+
+## 6. Open-Edge Transparency & Licensing Separation
+
+HealTest's 4-repository architecture keeps every component that executes on target infrastructure open-source and auditable:
+
+- **`HealTest/chaos-agent` ([Apache 2.0](https://github.com/HealTest/chaos-agent/blob/main/LICENSE)):** Full source code for the Linux daemon, safety fuse, probe engine, and canonical `pkg/protocol` v1.0 wire definitions—allowing security teams to audit every OS command and JSON frame prior to approval.
+- **`HealTest/sandbox` ([MIT](https://github.com/HealTest/sandbox/blob/main/LICENSE)) & `HealTest/docs` ([MIT](https://github.com/HealTest/docs/blob/main/LICENSE)):** Open-source evaluation lab and static documentation site deployed independently off the control plane.
+- **Control Plane (Proprietary — All Rights Reserved):** Web Console, Go C2 server, governance engine, compliance evidence compiler, and `healtest-cli`.
+- **FRRouting (GPL-2.0-or-later) Isolation:** FRRouting runs strictly inside isolated Docker containers (`quay.io/frrouting/frr`) in `HealTest/sandbox` and is controlled exclusively via CLI subprocess calls (`vtysh`) from `chaos-agent`—never statically or dynamically linked into HealTest binaries.
+
+---
+
+## 7. Responsible Vulnerability Disclosure
+
+Security researchers and enterprise reviewers who identify a vulnerability in HealTest or `chaos-agent` should report it privately before public disclosure:
+
+- **Agent & Wire Protocol Advisories:** Open a private report via [`HealTest/chaos-agent` GitHub Security Advisories](https://github.com/HealTest/chaos-agent/security/advisories/new).
+- **Control Plane & Platform Disclosure:** Follow the RFC 9116 disclosure policy and contact instructions published at `https://healtest.dev/.well-known/security.txt`.
+- **Report Contents:** Include the affected component or release tag, minimal reproduction steps, expected impact, and any suggested remediation. Do not perform denial-of-service testing or automated scanning against live deployments without explicit written authorization.
+
+## Related Documentation
+
+- Configure least-privilege deployments in the [Agent Installation Guide](/agent/installation/).
+- Audit every JSON WebSocket frame in the [Wire Protocol Reference](/agent/wire-protocol/).
+- Review fault mechanisms and guardrails in the [Fault Catalog](/reference/fault-catalog/).
+- Configure audit verification and evidence packs in [Compliance & Observability](/guides/compliance-and-observability/).
