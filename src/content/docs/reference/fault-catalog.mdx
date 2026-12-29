@@ -1,0 +1,21 @@
+---
+title: Fault Catalog
+description: Reference catalog of network, BGP routing, host resource, L7 dependency, and optional Kubernetes chaos faults.
+sidebar:
+  badge:
+    text: Preview
+    variant: note
+---
+
+:::note[Expanded Catalog In Progress]
+Detailed fault parameters, blast-radius notes, and rollback verification steps for every network, host resource, and L7 dependency fault are being expanded.
+:::
+
+## Available Fault Families
+
+- **Network & Kernel Impairment:** Traffic Drop (`iptables`), `Inject Latency` (`tc netem`), `Packet Loss (20%)` (`tc netem`), Jitter (`tc netem`), `Bandwidth Cap (tbf)` (`tc tbf`), `Packet Corruption (5%)`, and `Packet Duplication`.
+- **FRRouting BGP Control:** Primary Link Cut (`simulate_primary_link_cut`), BGP Neighbor Shutdown/Restore (`drop_bgp_peer`, `restore_bgp_peer`), and BGP Route Flapping (`flap_bgp_route`) via CLI-only `vtysh`.
+- **L7 Dependency Faults:** DNS failures (`nxdomain`, `timeout`, `delay`) and port-scoped TCP `drop`/`reset` (`inject_tcp_fault`).
+- **Pure-Go Host Resource & Process Chaos:** Duty-cycled CPU burn (`stress_cpu`), capped memory pressure (`stress_memory`, immutable `<= 85%` RAM ceiling), rolling disk I/O (`stress_disk_io`), headroom-guarded temp disk fill (`fill_disk`), and fail-closed allowlisted process termination (`kill_process`).
+
+For exact JSON command schemas and action names, see the [Wire Protocol Reference](/agent/wire-protocol/).

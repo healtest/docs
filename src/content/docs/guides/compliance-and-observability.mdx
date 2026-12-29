@@ -1,0 +1,17 @@
+---
+title: Compliance & Observability
+description: Tamper-evident forensic audit hash chains, DORA/NIS2 evidence packs, Prometheus/OTLP metrics, and multi-channel alerting.
+sidebar:
+  badge:
+    text: Preview
+    variant: note
+---
+
+:::note[Expanded Guide In Progress]
+Detailed setup guides for Prometheus/OTLP telemetry export, SIEM forwarding, multi-channel alerting rules, and DORA/NIS2/ISO 27001/SOC 2 evidence packs are being expanded.
+:::
+
+## Overview
+
+- **Tamper-Evident Audit Chain:** Every fault injection, operator action, and autonomous `RollbackAck` is recorded in the Control Plane forensic activity log (`/logs`) with CSV and compliance evidence pack export.
+- **Edge Privacy Controls:** Set `ANONYMIZE_LOCAL_IP=true` on `chaos-agent` to omit host local IP metadata from WebSocket registration frames. See the [Agent Installation Guide](/agent/installation/#configuration--environment-variable-reference) for details.

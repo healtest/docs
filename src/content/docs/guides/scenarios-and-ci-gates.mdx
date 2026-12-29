@@ -1,0 +1,19 @@
+---
+title: Scenarios & CI Chaos Gate
+description: Automated fault scenarios, steady-state assertions, Guided Game Days, and CI/CD resilience gating with healtest-cli.
+sidebar:
+  badge:
+    text: Preview
+    variant: note
+---
+
+:::note[Expanded Guide In Progress]
+Complete scenario authoring guides, steady-state assertion threshold examples, and GitHub Actions Chaos Gate workflows are being expanded.
+:::
+
+## Overview
+
+- **Multi-Step Scenarios & Steady-State Assertions:** Combine sequential fault injections with agent-evaluated steady-state probes (`set_assertions` → `AssertionFrame` verdicts) to validate HTTP status codes, DNS answers, and latency budgets automatically during failover.
+- **CI/CD Resilience Gating:** Run repeatable pass/fail resilience checks from CI pipelines using `healtest-cli`, always supplying credentials via the `HEALTEST_API_KEY` environment variable rather than CLI flags.
+
+See the [Wire Protocol Reference](/agent/wire-protocol/#steady-state-assertions-assertionframe) for the `AssertionSpec` and `AssertionFrame` schemas.

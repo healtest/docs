@@ -1,0 +1,19 @@
+---
+title: Security & Safety Model
+description: Outbound-only wss:// transport, least-privilege Linux capabilities, autonomous safety fuses, and chaos governance guardrails.
+sidebar:
+  badge:
+    text: Preview
+    variant: note
+---
+
+:::note[Expanded Guide In Progress]
+A full security and threat-model deep dive (capability audit matrix, `127.0.0.0/8` & `::1/128` loopback denylists, maintenance windows, RBAC permissions, and FRRouting GPL-2.0 isolation) is being expanded. In the meantime, see [`HealTest/chaos-agent` `SECURITY.md`](https://github.com/HealTest/chaos-agent/blob/main/SECURITY.md) for the current agent threat model.
+:::
+
+## Core Safety Guarantees
+
+- **Outbound-Only Encrypted Control Channel:** `chaos-agent` initiates outbound `wss://` WebSocket connections to `/ws/agent` using TLS 1.2+ and scoped `ht_live_...` Bearer/`X-API-Key` credentials—zero inbound ports are opened on target hosts. Plaintext `ws://` is rejected by default unless explicitly opted in via `ALLOW_INSECURE_WS=true`.
+- **Autonomous Dead-Man's Switch (`DEFAULT_SAFETY_FUSE_SEC=15`):** Every destructive fault arms a local rollback timer inside `SafetyFuseManager`. If the Control Plane disconnects during an active fault, the agent rolls back all active rules within `DISCONNECT_ROLLBACK_SEC` (default `15s`) and flushes a `RollbackAck` upon reconnect.
+- **Management-Plane Self-Preservation:** Before applying `iptables`-mutating faults, the agent inserts an explicit `ACCEPT` rule for the active C2 host and port and refuses port-scoped TCP faults targeting the C2 endpoint or SSH port `22`.
+- **Least-Privilege Capabilities:** Standard network faults require only `CAP_NET_ADMIN` and `CAP_NET_RAW`. See the [Agent Installation Guide](/agent/installation/) for Docker, Compose, and `systemd` hardening examples.
