@@ -1,17 +1,190 @@
 ---
 title: Compliance & Observability
-description: Tamper-evident forensic audit hash chains, DORA/NIS2 evidence packs, Prometheus/OTLP metrics, and multi-channel alerting.
-sidebar:
-  badge:
-    text: Preview
-    variant: note
+description: Verify SHA-256 + HMAC audit hash chains, export signed DORA/NIS2/ISO 27001/SOC 2 evidence packs, configure GDPR lifecycle controls, and integrate Prometheus, OTLP, SIEM, and alerting.
 ---
 
-:::note[Expanded Guide In Progress]
-Detailed setup guides for Prometheus/OTLP telemetry export, SIEM forwarding, multi-channel alerting rules, and DORA/NIS2/ISO 27001/SOC 2 evidence packs are being expanded.
+HealTest combines cryptographic operational auditability, regulatory evidence compilation, GDPR data minimization, and standards-based observability exports so platform and compliance teams share one verifiable source of truth.
+
+---
+
+## Tamper-Evident Audit Hash Chain
+
+Every security-relevant and operational event (`ATTACK`, `RESTORE`, `ALERT`, `CONFIG`, `GOVERNANCE_BLOCKED`, `RETENTION_PURGE`, `ERASURE_COMPLETED`) is written to an append-only, sequence-numbered audit table:
+
+- **SHA-256 Chain Linkage:** Each record stores a monotonic `sequence_num`, the previous record's `prev_hash`, and its own deterministic SHA-256 `record_hash`.
+- **Optional HMAC-SHA256 Signing (`HEALTEST_AUDIT_HMAC_KEY`):** When `HEALTEST_AUDIT_HMAC_KEY` is configured on the Control Plane, every record also receives an HMAC-SHA256 signature (`record_sig`), preventing offline re-hashing of tampered rows.
+- **What Verification Detects:** `GET /api/audit/verify` (`viewer`+ RBAC) walks the full sequence in order and flags payload tampering (`record_hash mismatch`), deleted rows (`sequence gap detected`), broken links (`prev_hash mismatch`), and invalid signatures (`HMAC signature verification failed`), while safely anchoring across audited `RETENTION_PURGE` and `ERASURE_COMPLETED` checkpoints.
+
+### Verify via REST API or CLI
+
+Always supply credentials through the `HEALTEST_API_KEY` environment variable:
+
+```bash
+export HEALTEST_API_KEY="<YOUR_API_KEY>"
+
+# Verify via healtest-cli (exit 0 = intact, exit 1 = tampered, exit 2 = error)
+healtest-cli audit verify --c2-url "https://c2.example.com"
+
+# Or query the REST endpoint directly
+curl -sf \
+  -H "Authorization: Bearer ${HEALTEST_API_KEY}" \
+  "https://c2.example.com/api/audit/verify"
+```
+
+---
+
+## Regulatory Compliance Evidence Packs
+
+HealTest compiles auditor-ready **`healtest.evidence-pack.v2`** bundles combining scenario scorecards, steady-state assertion results, chronologically ordered recovery timelines, privacy/encryption attestations, and the verified audit chain head hash.
+
+### Supported Framework Control Mappings
+
+| Framework | Control IDs Mapped Automatically | Empirical Evidence Compiled |
+| :--- | :--- | :--- |
+| **EU DORA** | `DORA Art. 25` (*Testing of ICT Tools and Systems*), `DORA Art. 11` (*Response and Recovery / RTO Validation*) | Repeatable fault scenarios, measured MTTR compared against configured `rto_target_sec` (`PASS` / `FAIL`) |
+| **EU NIS2** | `NIS2 Art. 21(2)(c)` (*Business Continuity & Crisis Management*) | Self-healing rollback timelines and FRR BGP route re-convergence backed by a verified audit chain |
+| **ISO/IEC 27001:2022** | `ISO/IEC 27001:2022 A.5.30` (*ICT Readiness for Business Continuity*) | Scenario definitions paired with pass/fail resilience scorecards and cryptographic audit hashes |
+| **SOC 2** | `CC7.4` (*Incident Response*), `CC7.5` (*Incident Recovery Testing*), `A1.2` (*Availability Recovery Mechanisms*), `A1.3` (*Periodic Recovery Testing*) | Fault injection logs, steady-state assertion outcomes, rollback verification, and periodic recovery test history |
+
+### Cryptographic Attestation & Sandbox Watermarking
+
+- **SHA-256 + HMAC Signing:** Every JSON bundle includes `pack_sha256` computed over canonical JSON. When `HEALTEST_AUDIT_HMAC_KEY` is configured, `signature_algorithm` is set to `"HMAC-SHA256"` and `pack_hmac` is populated (otherwise `"SHA-256-CHECKSUM-ONLY"`).
+- **Non-Production Watermarking:** When reports originate from sandbox/fallback runs without live registered agents (`environment_mode: "sandbox_simulation"`), HealTest embeds `non_production_watermark: "NON-PRODUCTION / SANDBOX SIMULATION — Not verified production evidence"` across both JSON and PDF outputs so evaluation drills cannot be misrepresented as production compliance evidence.
+- **Printable Multi-Page A4 PDF Export:** Request `format: "pdf"` on `POST /api/compliance/evidence-pack` (or via **`/scenarios`** Scorecard Modal → **Download Signed PDF**) to render a zero-dependency pure-Go multi-page A4 report carrying the `X-HealTest-Pack-SHA256` response header.
+
+### Export & Verify via `healtest-cli`
+
+```bash
+export HEALTEST_API_KEY="<YOUR_ADMIN_API_KEY>"
+
+# Export signed JSON bundle covering all four frameworks (5s RTO target)
+healtest-cli compliance export \
+  --c2-url "https://c2.example.com" \
+  --framework ALL \
+  --rto 5 \
+  --format json \
+  --out evidence-pack.json
+
+# Export printable A4 PDF report for EU DORA
+healtest-cli compliance export \
+  --c2-url "https://c2.example.com" \
+  --framework DORA \
+  --rto 5 \
+  --format pdf \
+  --out dora-evidence.pdf
+
+# Verify SHA-256 checksum (and HMAC-SHA256 when HEALTEST_AUDIT_HMAC_KEY is present)
+healtest-cli compliance verify --file evidence-pack.json
+
+# Or verify remotely against the Control Plane (POST /api/compliance/evidence-pack/verify)
+healtest-cli compliance verify \
+  --file evidence-pack.json \
+  --c2-url "https://c2.example.com"
+```
+
+---
+
+## GDPR Privacy, Retention, Erasure & Portability
+
+All GDPR lifecycle controls are org-scoped, configurable in **`/settings/compliance`**, and require `admin`+ RBAC for mutations:
+
+### Privacy Modes (`GET` / `PUT /api/compliance/privacy`)
+
+| Mode | Behavior |
+| :--- | :--- |
+| **`STANDARD`** *(Default)* | Stores operational IPs and agent identifiers as reported while still applying automated credential/secret redaction |
+| **`ANONYMIZED`** | Masks IP addresses outside configured `exempt_cidrs` (defaults: `10.10.10.0/24`, `8.8.8.8/32`, `8.8.4.4/32`, `9.9.9.9/32`) at ingestion and export |
+| **`STRICT_PSEUDONYMIZED`** | Deterministically pseudonymizes IP addresses and node IDs via HMAC-SHA256 keyed by server-side `HEALTEST_PRIVACY_SALT` (never exported to clients) |
+
+Combine Control-Plane privacy modes with edge-side `ANONYMIZE_LOCAL_IP=true` on `chaos-agent` so host local IPs never leave the node.
+
+### Tiered Retention (`GET` / `PUT /api/compliance/retention`)
+
+- **Default Windows:** Telemetry **`14` days** (configurable `1–90`), Audit Logs **`90` days** (`7–365`), Resilience Reports **`180` days** (`30–730`).
+- **Hard Deletion & Vacuuming:** Scheduled cleanups (and on-demand `POST /api/compliance/retention/run`) permanently hard-delete expired rows (`Unscoped`), run SQLite `PRAGMA incremental_vacuum`, and append a `RETENTION_PURGE` anchor record to the audit chain.
+
+### Right to Erasure — GDPR Art. 17 (`POST /api/compliance/erasure/preview` & `POST /api/compliance/erasure`)
+
+1. Preview exact row counts across telemetry, audit logs, reports, and alert rules by sending an `ErasureFilter` (`target_ip`, `agent_id`, `from`, or `before`) to `POST /api/compliance/erasure/preview`.
+2. Execute transactional deletion via `POST /api/compliance/erasure`. On SQLite, HealTest runs `PRAGMA secure_delete = ON` and `PRAGMA incremental_vacuum`, then writes an anonymized `ERASURE_COMPLETED` tombstone (`AgentID: "REDACTED"`, `TargetNode: "REDACTED"`, plus a truncated SHA-256 `request_ref_hash` without storing the erased identifier).
+
+### Data Portability — GDPR Art. 20 (`GET /api/compliance/export`)
+
+Exports a machine-readable `healtest.portability.v1` JSON archive (`alert_rules` with masked URLs and stripped secrets, `scenarios`, `reports`, and privacy-sanitized `events`), optionally filtered with `?target=<ip>` or `?agent=<id>`.
+
+---
+
+## Observability: Prometheus, OTLP & SIEM
+
+Monitor integration health without exposing secrets via `GET /api/integrations/status` (`viewer`+ RBAC) or **`/settings/compliance`**.
+
+### Prometheus Scraping (`GET /metrics`)
+
+The Control Plane exposes native OpenMetrics/Prometheus gauges at `/metrics` (and `/api/metrics` for authenticated operators). Set `HEALTEST_METRICS_TOKEN` to enforce constant-time Bearer token authentication on `/metrics`.
+
+| Metric Name | Labels | Values / Meaning |
+| :--- | :--- | :--- |
+| `healtest_probe_latency_ms` | `target`, `probe_type`, `agent` | Latest synthetic probe round-trip latency (ms) |
+| `healtest_probe_status` | `target`, `agent` | `1` (`UP`), `0.5` (`DEGRADED`), `0` (`DROP`) |
+| `healtest_bgp_active_peers` | `agent` | Established FRR BGP peer count |
+| `healtest_bgp_convergence_ms` | `agent` | Latest measured BGP FIB re-convergence latency (ms) |
+| `healtest_chaos_active_faults` | `action`, `agent` | `1` (active fault) or `0` (idle) |
+| `healtest_recovery_mttr_seconds` | `scenario` | Latest measured MTTR per scenario |
+| `healtest_resilience_score` | `scenario` | Latest Resilience Score (`0–100`) per scenario |
+| `healtest_agents_connected` | *(none)* | Currently connected `chaos-agent` WebSocket sessions |
+
+```yaml title="prometheus.yml"
+scrape_configs:
+  - job_name: healtest-c2
+    scheme: https
+    metrics_path: /metrics
+    scrape_interval: 15s
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/healtest_metrics_token
+    static_configs:
+      - targets: ["c2.example.com"]
+```
+
+### OpenTelemetry OTLP Push (`OTEL_EXPORTER_OTLP_ENDPOINT`)
+
+Zero background threads start unless `OTEL_EXPORTER_OTLP_ENDPOINT` is configured. When set, the Control Plane pushes OTLP HTTP/JSON metric batches every `15s` to `<endpoint>/v1/metrics` (`service.name: "healtest-c2"`, exporting `healtest_agents_connected` and `healtest_chaos_active_faults_total`):
+
+```dotenv title="OTLP Environment Variables"
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otel-collector.example.com:4318
+OTEL_EXPORTER_OTLP_TOKEN=<YOUR_OTLP_BEARER_TOKEN>
+```
+
+### Non-Blocking Redacted SIEM Forwarding (`SIEM_ENDPOINT`)
+
+Every audit record is privacy-sanitized and enqueued into a non-blocking `256`-item ring buffer so an unreachable SIEM collector never slows or blocks fault rollback:
+
+| Variable | Values / Format | Notes |
+| :--- | :--- | :--- |
+| `SIEM_ENDPOINT` | `https://...`, `http://...`, `tls://host:6514`, `tcp://host:514`, `udp://host:514` | `tls://` enforces minimum TLS 1.2 |
+| `SIEM_FORMAT` | `json` *(default, NDJSON)*, `cef` *(ArcSight CEF)*, `syslog` *(RFC 5424)* | Includes `sequence_num`, `actor`, `target`, and `record_hash` |
+| `SIEM_TOKEN` | Optional Bearer token | Sent as `Authorization: Bearer` on HTTP/HTTPS SIEM endpoints |
+
+---
+
+## Multi-Channel Alerting & Grafana Annotations
+
+Configure threshold rules and delivery channels per organization in **`/settings/alerts`** (`/api/alerts/rules`, `/api/alerts/test`). Destination URLs and signing secrets are encrypted at rest via AES-256-GCM (`HEALTEST_MASTER_KEY`) and masked on read.
+
+| Channel Type | Configuration & Delivery Details |
+| :--- | :--- |
+| **Slack (`SLACK`)** | Incoming Webhook JSON attachments; supports per-rule URL or `SLACK_WEBHOOK_URL` env fallback |
+| **Discord (`DISCORD`)** | Structured Surgical NOC webhook embeds (Rose `#fb7185` critical, Amber `#fbbf24` degraded, Emerald `#34d399` resolved) with HTTP `204` handling |
+| **PagerDuty Events v2 (`PAGERDUTY`)** | Routing key + `dedup_key` + `HEALTEST_PUBLIC_URL` `client_url`, sending `trigger` on threshold breach and automatic `resolve` upon recovery |
+| **Generic Webhook (`GENERIC_WEBHOOK`)** | Structured JSON POST signed with `X-HealTest-Signature: sha256=<HMAC-SHA256>` when a webhook secret is configured |
+| **Grafana Annotations (`GRAFANA_ANNOTATIONS`)** | Non-blocking `256`-task worker creating chaos start region markers (`POST /api/annotations`) and closing them on rollback (`PATCH /api/annotations/:id`); supports per-org rules or fallback `GRAFANA_URL` + `GRAFANA_API_TOKEN` env vars |
+
+:::tip[Verifying Generic Webhook HMAC Signatures]
+Compute `HMAC-SHA256` over the raw HTTP request body bytes using your rule's shared secret and compare in constant time against the hex digest after `sha256=` in the `X-HealTest-Signature` header.
 :::
 
-## Overview
+## Related Documentation
 
-- **Tamper-Evident Audit Chain:** Every fault injection, operator action, and autonomous `RollbackAck` is recorded in the Control Plane forensic activity log (`/logs`) with CSV and compliance evidence pack export.
-- **Edge Privacy Controls:** Set `ANONYMIZE_LOCAL_IP=true` on `chaos-agent` to omit host local IP metadata from WebSocket registration frames. See the [Agent Installation Guide](/agent/installation/#configuration--environment-variable-reference) for details.
+- Inspect security and capability boundaries in the [Security & Safety Model](/security/safety-model/).
+- Run repeatable resilience drills and CI gates with [Scenarios & CI Chaos Gate](/guides/scenarios-and-ci-gates/).
+- Review every fault action in the [Fault Catalog](/reference/fault-catalog/).
