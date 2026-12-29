@@ -1,0 +1,448 @@
+/*
+ * HealTest Documentation Theme — "The Surgical NOC"
+ * Dark-first matte monochrome palette paired with full light-mode inversion
+ * and telemetry-only Emerald / Amber / Rose / Blue callout semantics.
+ */
+
+:root,
+::backdrop {
+  color-scheme: dark;
+
+  /* Self-hosted Geist typography (zero external font CDNs) */
+  --sl-font: 'Geist Variable', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+    'Segoe UI', Roboto, sans-serif;
+  --sl-font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    monospace;
+
+  /* Matte monochrome dark surfaces */
+  --sl-color-white: #fafafa;
+  --sl-color-gray-1: #f4f4f5;
+  --sl-color-gray-2: #d4d4d8;
+  --sl-color-gray-3: #a1a1aa;
+  --sl-color-gray-4: #82828a;
+  --sl-color-gray-5: #27272a;
+  --sl-color-gray-6: #18181b;
+  --sl-color-black: #09090b;
+
+  --sl-color-bg: #09090b;
+  --sl-color-bg-nav: #0f0f12;
+  --sl-color-bg-sidebar: #0f0f12;
+  --sl-color-bg-inline-code: #18181b;
+  --sl-color-hairline-light: #27272a;
+  --sl-color-hairline: #27272a;
+  --sl-color-hairline-shade: #09090b;
+  --sl-color-backdrop-overlay: rgba(9, 9, 11, 0.72);
+
+  /* Zero-Chrome Signal Rule: monochrome interactive chrome */
+  --sl-color-accent-low: #18181b;
+  --sl-color-accent: #27272a;
+  --sl-color-accent-high: #f4f4f5;
+  --sl-color-text: #d4d4d8;
+  --sl-color-text-accent: #f4f4f5;
+  --sl-color-text-invert: #09090b;
+  --sl-color-bg-accent: #f4f4f5;
+
+  /* Telemetry-only signal tokens (dark) */
+  --noc-emerald: #34d399;
+  --noc-emerald-border: #065f46;
+  --noc-emerald-tint: #022c22;
+
+  --noc-amber: #fbbf24;
+  --noc-amber-border: #92400e;
+  --noc-amber-tint: #451a03;
+
+  --noc-rose: #fb7185;
+  --noc-rose-border: #9f1239;
+  --noc-rose-tint: #4c0519;
+
+  --noc-blue: #60a5fa;
+  --noc-blue-border: #1e3a8a;
+  --noc-blue-tint: #172554;
+
+  --noc-surface-panel: #0f0f12;
+  --noc-surface-elevated: #18181b;
+  --noc-surface-active: #27272a;
+  --noc-border-focus: #3f3f46;
+
+  --sl-color-green-high: #a7f3d0;
+  --sl-color-green: var(--noc-emerald);
+  --sl-color-green-low: var(--noc-emerald-tint);
+
+  --sl-color-orange-high: #fde68a;
+  --sl-color-orange: var(--noc-amber);
+  --sl-color-orange-low: var(--noc-amber-tint);
+
+  --sl-color-red-high: #fecdd3;
+  --sl-color-red: var(--noc-rose);
+  --sl-color-red-low: var(--noc-rose-tint);
+
+  --sl-color-blue-high: #bfdbfe;
+  --sl-color-blue: var(--noc-blue);
+  --sl-color-blue-low: var(--noc-blue-tint);
+
+  /* Matte Plate Rule: flat unshadowed dark surfaces */
+  --sl-shadow-sm: none;
+  --sl-shadow-md: 0 10px 15px -3px rgba(0, 0, 0, 0.35), 0 4px 6px -4px rgba(0, 0, 0, 0.25);
+  --sl-shadow-lg: 0 25px 50px -12px rgba(0, 0, 0, 0.55);
+}
+
+:root[data-theme='light'],
+[data-theme='light'] ::backdrop {
+  color-scheme: light;
+
+  --sl-color-white: #0f172a;
+  --sl-color-gray-1: #0f172a;
+  --sl-color-gray-2: #1e293b;
+  --sl-color-gray-3: #475569;
+  --sl-color-gray-4: #64748b;
+  --sl-color-gray-5: #cbd5e1;
+  --sl-color-gray-6: #e2e8f0;
+  --sl-color-gray-7: #f1f5f9;
+  --sl-color-black: #ffffff;
+
+  --sl-color-bg: #f8fafc;
+  --sl-color-bg-nav: #ffffff;
+  --sl-color-bg-sidebar: #ffffff;
+  --sl-color-bg-inline-code: #f1f5f9;
+  --sl-color-hairline-light: #e2e8f0;
+  --sl-color-hairline: #e2e8f0;
+  --sl-color-hairline-shade: #e2e8f0;
+  --sl-color-backdrop-overlay: rgba(15, 23, 42, 0.45);
+
+  --sl-color-accent-low: #f1f5f9;
+  --sl-color-accent: #0f172a;
+  --sl-color-accent-high: #0f172a;
+  --sl-color-text: #1e293b;
+  --sl-color-text-accent: #0f172a;
+  --sl-color-text-invert: #ffffff;
+  --sl-color-bg-accent: #0f172a;
+
+  /* Telemetry-only signal tokens (light) */
+  --noc-emerald: #047857;
+  --noc-emerald-border: #a7f3d0;
+  --noc-emerald-tint: #ecfdf5;
+
+  --noc-amber: #b45309;
+  --noc-amber-border: #fde68a;
+  --noc-amber-tint: #fffbeb;
+
+  --noc-rose: #be123c;
+  --noc-rose-border: #fecdd3;
+  --noc-rose-tint: #fff1f2;
+
+  --noc-blue: #1d4ed8;
+  --noc-blue-border: #bfdbfe;
+  --noc-blue-tint: #eff6ff;
+
+  --noc-surface-panel: #ffffff;
+  --noc-surface-elevated: #f1f5f9;
+  --noc-surface-active: #e2e8f0;
+  --noc-border-focus: #cbd5e1;
+
+  --sl-color-green-high: #065f46;
+  --sl-color-green: var(--noc-emerald);
+  --sl-color-green-low: var(--noc-emerald-tint);
+
+  --sl-color-orange-high: #92400e;
+  --sl-color-orange: var(--noc-amber);
+  --sl-color-orange-low: var(--noc-amber-tint);
+
+  --sl-color-red-high: #9f1239;
+  --sl-color-red: var(--noc-rose);
+  --sl-color-red-low: var(--noc-rose-tint);
+
+  --sl-color-blue-high: #1e40af;
+  --sl-color-blue: var(--noc-blue);
+  --sl-color-blue-low: var(--noc-blue-tint);
+
+  --sl-shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
+  --sl-shadow-md: 0 10px 15px -3px rgba(15, 23, 42, 0.08), 0 4px 6px -4px rgba(15, 23, 42, 0.05);
+  --sl-shadow-lg: 0 20px 25px -5px rgba(15, 23, 42, 0.12), 0 8px 10px -6px rgba(15, 23, 42, 0.06);
+}
+
+/* Global typography and tabular telemetry alignment */
+body {
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+code,
+pre,
+kbd,
+samp,
+.sl-markdown-content table td,
+.sl-markdown-content table th {
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-markdown-content :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-top: calc(var(--sl-nav-height) + 1.5rem);
+}
+
+/* Orthogonal dual-pillar brand mark adapts strictly to Starlight theme state */
+.site-title {
+  gap: 0.625rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--sl-color-white);
+}
+
+.site-title img {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 0;
+}
+
+:root:not([data-theme='light']) .site-title img {
+  filter: invert(1);
+}
+
+:root[data-theme='light'] .site-title img {
+  filter: none;
+}
+
+/* Header and sidebar matte chrome */
+header.header {
+  background-color: var(--sl-color-bg-nav);
+  border-bottom: 1px solid var(--sl-color-hairline);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.sidebar-pane {
+  background-color: var(--sl-color-bg-sidebar);
+  border-inline-end: 1px solid var(--sl-color-hairline);
+}
+
+/* Active sidebar item uses Steel Hairline pill, never blinding white */
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+  background-color: var(--noc-surface-active);
+  color: var(--sl-color-white);
+  border: 1px solid var(--noc-border-focus);
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+.sidebar-content a {
+  border: 1px solid transparent;
+  border-radius: 6px;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.sidebar-content a:hover:not([aria-current='page']) {
+  background-color: var(--noc-surface-elevated);
+  color: var(--sl-color-white);
+}
+
+/* Native selects styled for dark mode on Linux/Windows */
+select {
+  background-color: var(--noc-surface-panel);
+  color: var(--sl-color-gray-1);
+}
+
+/* Accessible focus-visible indicators */
+a:focus-visible,
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--sl-color-gray-3);
+  outline-offset: 2px;
+}
+
+/* Matte cards and link cards (zero glassmorphism) */
+.card,
+.sl-link-card {
+  background-color: var(--noc-surface-panel);
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 8px;
+  box-shadow: var(--sl-shadow-sm);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.sl-link-card:hover {
+  background-color: var(--noc-surface-elevated);
+  border-color: var(--noc-border-focus);
+}
+
+.card .icon {
+  background-color: var(--sl-color-bg);
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 6px;
+  color: var(--sl-color-gray-1);
+}
+
+/* Hero CTAs following the Inverted Monochrome CTA Rule */
+.hero .tagline {
+  color: var(--sl-color-gray-3);
+}
+
+.sl-link-button.primary {
+  background-color: var(--sl-color-bg-accent);
+  border-color: var(--sl-color-bg-accent);
+  color: var(--sl-color-text-invert);
+  border-radius: 9999px;
+  font-weight: 600;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.sl-link-button.primary:hover {
+  background-color: var(--sl-color-white);
+  border-color: var(--sl-color-white);
+}
+
+:root[data-theme='light'] .sl-link-button.primary:hover {
+  background-color: #1e293b;
+  border-color: #1e293b;
+}
+
+.sl-link-button.secondary,
+.sl-link-button.minimal {
+  background-color: var(--noc-surface-panel);
+  border: 1px solid var(--sl-color-hairline);
+  color: var(--sl-color-gray-1);
+  border-radius: 9999px;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.sl-link-button.secondary:hover,
+.sl-link-button.minimal:hover {
+  background-color: var(--noc-surface-elevated);
+  border-color: var(--noc-border-focus);
+}
+
+/* Telemetry-only callout asides */
+.starlight-aside {
+  border-radius: 8px;
+  border: 1px solid var(--sl-color-hairline);
+  border-inline-start-width: 3px;
+  color: var(--sl-color-gray-1);
+}
+
+.starlight-aside--note {
+  --sl-color-asides-text-accent: var(--noc-blue);
+  --sl-color-asides-border: var(--noc-blue);
+  border-color: var(--noc-blue-border);
+  border-inline-start-color: var(--noc-blue);
+  background-color: var(--noc-blue-tint);
+}
+
+.starlight-aside--tip {
+  --sl-color-asides-text-accent: var(--noc-emerald);
+  --sl-color-asides-border: var(--noc-emerald);
+  border-color: var(--noc-emerald-border);
+  border-inline-start-color: var(--noc-emerald);
+  background-color: var(--noc-emerald-tint);
+}
+
+.starlight-aside--caution {
+  --sl-color-asides-text-accent: var(--noc-amber);
+  --sl-color-asides-border: var(--noc-amber);
+  border-color: var(--noc-amber-border);
+  border-inline-start-color: var(--noc-amber);
+  background-color: var(--noc-amber-tint);
+}
+
+.starlight-aside--danger {
+  --sl-color-asides-text-accent: var(--noc-rose);
+  --sl-color-asides-border: var(--noc-rose);
+  border-color: var(--noc-rose-border);
+  border-inline-start-color: var(--noc-rose);
+  background-color: var(--noc-rose-tint);
+}
+
+/* Inline code and prose links */
+.sl-markdown-content code:not(pre code) {
+  background-color: var(--sl-color-bg-inline-code);
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+  font-size: 0.875em;
+}
+
+.sl-markdown-content a:not(.sl-link-button):not(.sl-link-card a) {
+  color: var(--sl-color-white);
+  text-decoration: underline;
+  text-decoration-color: var(--sl-color-gray-4);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 150ms ease;
+}
+
+.sl-markdown-content a:not(.sl-link-button):not(.sl-link-card a):hover {
+  text-decoration-color: var(--sl-color-white);
+}
+
+/* Structured tables with 1px hairline dividers */
+.sl-markdown-content table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.875rem;
+}
+
+.sl-markdown-content th {
+  background-color: var(--noc-surface-panel);
+  color: var(--sl-color-gray-3);
+  font-family: var(--sl-font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--sl-color-hairline);
+}
+
+.sl-markdown-content td {
+  border-bottom: 1px solid var(--sl-color-hairline);
+}
+
+/* Code blocks aligned to matte panel palette */
+.expressive-code .frame {
+  box-shadow: var(--sl-shadow-sm);
+}
+
+:root:not([data-theme='light']) .expressive-code {
+  --ec-codeBg: #0f0f12;
+  --ec-frm-edBg: #0f0f12;
+  --ec-frm-edTabBarBg: #18181b;
+  --ec-frm-trmBg: #0f0f12;
+  --ec-frm-trmTtbBg: #18181b;
+  --ec-brdCol: #27272a;
+  --ec-frm-edTabBarBrdBtmCol: #27272a;
+  --ec-frm-trmTtbBrdBtmCol: #27272a;
+}
+
+:root[data-theme='light'] .expressive-code {
+  --ec-codeBg: #ffffff;
+  --ec-frm-edBg: #ffffff;
+  --ec-frm-edTabBarBg: #f1f5f9;
+  --ec-frm-trmBg: #ffffff;
+  --ec-frm-trmTtbBg: #f1f5f9;
+  --ec-brdCol: #e2e8f0;
+  --ec-frm-edTabBarBrdBtmCol: #e2e8f0;
+  --ec-frm-trmTtbBrdBtmCol: #e2e8f0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
