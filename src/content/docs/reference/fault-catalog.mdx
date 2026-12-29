@@ -1,21 +1,82 @@
 ---
 title: Fault Catalog
-description: Reference catalog of network, BGP routing, host resource, L7 dependency, and optional Kubernetes chaos faults.
-sidebar:
-  badge:
-    text: Preview
-    variant: note
+description: Complete reference of HealTest network, FRRouting BGP, pure-Go host resource, L7 dependency, and optional Kubernetes chaos fault primitives.
 ---
 
-:::note[Expanded Catalog In Progress]
-Detailed fault parameters, blast-radius notes, and rollback verification steps for every network, host resource, and L7 dependency fault are being expanded.
+Every HealTest fault primitive pairs an SRE display label with a canonical `FaultCommand.action` identifier, deterministic kernel or Go runtime execution, an explicit rollback action, and local + server-side blast-radius guardrails.
+
+For wire-level JSON payload examples, see the [Wire Protocol Reference](/agent/wire-protocol/#faultcommand). For capability and governance enforcement details, see the [Security & Safety Model](/security/safety-model/).
+
+---
+
+## Network & Routing Faults
+
+Network impairment faults use Linux `iproute2` (`tc netem` / `tc tbf`) and Netfilter (`iptables`) on the node's default egress interface (`CAP_NET_ADMIN`). BGP faults invoke FRRouting exclusively through CLI `vtysh` subprocesses.
+
+| SRE Display Name | Action ID | Underlying Mechanism | Key Parameters | Rollback Action | Guardrails & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Cut Connection (Traffic Drop)** | `drop_all_traffic` | `iptables -A OUTPUT -d <target> -j DROP` | `target_ip`, `duration_sec` | `clear_drop`, `restore_traffic` | C2 control-plane `ACCEPT` preserved first; `PROTECTED_CIDR`; High-Blast maintenance window |
+| **Inject Latency** | `inject_latency` *(alias `add_latency`)* | `tc qdisc add dev <iface> root netem delay 100ms` | `duration_sec` | `clear_latency`, `restore_traffic` | `PROTECTED_CIDR`, `DEFAULT_SAFETY_FUSE_SEC=15` |
+| **Packet Loss (20%)** | `inject_packet_loss` | `tc qdisc add dev <iface> root netem loss 20%` | `duration_sec` | `clear_packet_loss`, `restore_traffic` | `PROTECTED_CIDR`, `DEFAULT_SAFETY_FUSE_SEC=15` |
+| **Probabilistic Loss (40%)** | `packet_loss` | `iptables -A OUTPUT -d <target> -m statistic --mode random --probability 0.4 -j DROP` | `target_ip`, `duration_sec` | `clear_packet_loss`, `restore_traffic` | C2 control-plane `ACCEPT` preserved first; `PROTECTED_CIDR` |
+| **Inject Jitter** | `add_jitter` | `tc qdisc add dev <iface> root netem delay 100ms 25ms` | `duration_sec` | `clear_jitter`, `restore_traffic` | `PROTECTED_CIDR`, `DEFAULT_SAFETY_FUSE_SEC=15` |
+| **Packet Corruption (5%)** | `corrupt_packets` | `tc qdisc add dev <iface> root netem corrupt 5%` | `duration_sec` | `clear_corruption`, `restore_traffic` | `PROTECTED_CIDR`, `DEFAULT_SAFETY_FUSE_SEC=15` |
+| **Bandwidth Cap (tbf)** | `throttle_bandwidth` | `tc qdisc add dev <iface> root tbf rate <rate_kbps>kbit burst <burst>kbit latency 50ms` | `rate_kbps` (default `1024`), `duration_sec` | `clear_throttle`, `restore_traffic` | `PROTECTED_CIDR`, `DEFAULT_SAFETY_FUSE_SEC=15` |
+| **Packet Duplication** | `duplicate_packets` | `tc qdisc add dev <iface> root netem duplicate <duplicate_pct>% reorder 25% 50%` | `duplicate_pct` (default `10`), `duration_sec` | `clear_duplication`, `restore_traffic` | `PROTECTED_CIDR`, `DEFAULT_SAFETY_FUSE_SEC=15` |
+| **Switch to Backup Router** | `simulate_primary_link_cut` | FRR CLI `vtysh`: `neighbor 10.10.10.12 shutdown` | `asn` (default `BGP_ASN`), `duration_sec` | `restore_bgp_peer`, `restore_traffic` | CLI-only `vtysh`; High-Blast maintenance window |
+| **Drop BGP Peer** | `drop_bgp_peer` | FRR CLI `vtysh`: `neighbor <target_ip> shutdown` | `asn`, `target_ip` (default `BGP_PEER`), `duration_sec` | `restore_bgp_peer`, `restore_traffic` | CLI-only `vtysh`; `PROTECTED_CIDR`; High-Blast maintenance window |
+| **BGP Route Flap Storm** | `flap_bgp_route` | FRR CLI `vtysh` shutdown/restore cycles + `20ms` FIB convergence polling | `asn`, `target_ip`, `count` (default `3`), `interval` (default `5`s), `duration_sec` | `restore_bgp_peer`, `restore_traffic` | Streams immediate `convergence_ms` and `flap_count` telemetry per cycle |
+
+:::note[Single Root `tc` Qdisc Replacement]
+Linux `tc` allows one root qdisc per egress interface. Triggering a new `tc`-based impairment (`inject_latency`, `inject_packet_loss`, `add_jitter`, `corrupt_packets`, `throttle_bandwidth`, `duplicate_packets`) cleanly replaces any existing root qdisc before installing the new rule.
 :::
 
-## Available Fault Families
+---
 
-- **Network & Kernel Impairment:** Traffic Drop (`iptables`), `Inject Latency` (`tc netem`), `Packet Loss (20%)` (`tc netem`), Jitter (`tc netem`), `Bandwidth Cap (tbf)` (`tc tbf`), `Packet Corruption (5%)`, and `Packet Duplication`.
-- **FRRouting BGP Control:** Primary Link Cut (`simulate_primary_link_cut`), BGP Neighbor Shutdown/Restore (`drop_bgp_peer`, `restore_bgp_peer`), and BGP Route Flapping (`flap_bgp_route`) via CLI-only `vtysh`.
-- **L7 Dependency Faults:** DNS failures (`nxdomain`, `timeout`, `delay`) and port-scoped TCP `drop`/`reset` (`inject_tcp_fault`).
-- **Pure-Go Host Resource & Process Chaos:** Duty-cycled CPU burn (`stress_cpu`), capped memory pressure (`stress_memory`, immutable `<= 85%` RAM ceiling), rolling disk I/O (`stress_disk_io`), headroom-guarded temp disk fill (`fill_disk`), and fail-closed allowlisted process termination (`kill_process`).
+## Host Resource & Process Faults
 
-For exact JSON command schemas and action names, see the [Wire Protocol Reference](/agent/wire-protocol/).
+All host resource faults run natively in **pure Go** inside `chaos-agent` with zero external stress binaries (`stress-ng` is not required) and are wired directly into `SafetyFuseManager`.
+
+| SRE Display Name | Action ID | Underlying Mechanism | Key Parameters | Rollback Action | Guardrails & Hard Ceilings |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **CPU Stress** | `stress_cpu` | Pure-Go duty-cycled burn goroutines over a `100ms` window (preserves C2 heartbeats) | `cpu_workers` (`1..NumCPU`), `cpu_load_pct` (`10..95`, default `80`), `duration_sec` | `clear_stress_cpu`, `restore_traffic` | Governance `max_cpu_pct` (`10..95`, default `85`) & `max_host_fault_duration_sec` (default `300`s) |
+| **Memory Pressure** | `stress_memory` | Pure-Go cgroup v2/v1 & `/proc/meminfo`-aware `4 MiB` allocator touching `4 KiB` pages; frees via `runtime.GC()` + `debug.FreeOSMemory()` | `memory_mb`, `memory_pct`, `duration_sec` | `clear_stress_memory`, `restore_traffic` | **Immutable agent `<= 85%` RAM cap**; governance `max_memory_pct` (default `80`) & `max_host_fault_duration_sec`; High-Blast maintenance window |
+| **Disk I/O Pressure** | `stress_disk_io` | Pure-Go sequential write + `fsync` + read against fixed `16 MiB` rolling scratch files per worker | `disk_io_workers` (`1..4`), `disk_io_block_kb` (`4..1024`, default `64`), `duration_sec` | `clear_disk_io`, `restore_traffic` | Restricted to validated non-system `CHAOS_DISK_DIR`; never grows disk usage; `max_host_fault_duration_sec` |
+| **Safe Temp Disk Fill** | `fill_disk` | Pure-Go non-sparse `4 MiB` chunked temp files (`healtest-fill-*.tmp`) strictly inside `CHAOS_DISK_DIR` (`/tmp/healtest-chaos-fill`) | `disk_fill_mb`, `duration_sec` | `clear_disk_fill`, `restore_traffic` *(+ automatic startup orphan purge)* | **Mandatory `>= 10%` capacity or `256 MB` free-space floor**; rejects system paths (`/`, `/etc`, `/usr`, `/var/lib`, `/boot`, `/home`); governance `max_disk_fill_mb` (default `1024` MB); High-Blast maintenance window |
+| **Allowlisted Process Termination** | `kill_process` | OS signal delivery (`SIGTERM` default or `SIGKILL`) to matching allowlisted PIDs | `process_name`, `signal` (`"SIGTERM"` \| `"SIGKILL"`) | Synchronous *(emits `RollbackAck` status frame)* | **Fail-closed by default** (`ALLOWED_KILL_PROCESSES` empty denies all); immutable critical-daemon denylist on both C2 and agent; High-Blast maintenance window; UI Hold-to-Confirm |
+
+---
+
+## L7 Dependency Faults
+
+L7 dependency faults tag every `iptables` rule with deterministic comment markers (`healtest-l7-dns` and `healtest-l7-tcp`) so cleanup never touches unrelated host firewall rules.
+
+| SRE Display Name | Action ID | Underlying Mechanism | Key Parameters | Rollback Action | Guardrails & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **DNS Block / Timeout** | `inject_dns_failure` (`dns_mode: "drop"` \| `"timeout"`) | Tagged `iptables OUTPUT` UDP/TCP port `53` `DROP` (`healtest-l7-dns`) | `dns_mode`, `duration_sec` | `clear_dns_failure` *(alias `clear_dns`)*, `restore_traffic` | C2 control-plane `ACCEPT` preserved first; High-Blast maintenance window; `max_host_fault_duration_sec` |
+| **DNS Query Delay** | `inject_dns_failure` (`dns_mode: "delay"`) | `tc prio` + `u32` filter matching IP dport `53` + `netem delay` | `dns_mode: "delay"`, `dns_delay_ms` (default `2000`), `duration_sec` | `clear_dns_failure`, `restore_traffic` | High-Blast maintenance window; `max_host_fault_duration_sec` |
+| **DNS NXDOMAIN Injection** | `inject_dns_failure` (`dns_mode: "nxdomain"`) | Pure-Go RFC 1035 local UDP responder on `127.0.0.1:<ephemeral>` returning `RCODE=3` via tagged `healtest-l7-dns` NAT redirect | `dns_mode: "nxdomain"`, `dns_target_domain` (optional domain scope), `duration_sec` | `clear_dns_failure`, `restore_traffic` | Automatic C2 hostname bypass so control-plane resolution never breaks; High-Blast maintenance window |
+| **Port-Scoped TCP Drop / Reset** | `inject_tcp_fault` | Tagged `iptables OUTPUT -p tcp --dport <target_port>` (`healtest-l7-tcp`) with `DROP` or `REJECT --reject-with tcp-reset` | `target_port` (`1..65535`), `target_ip` (optional), `tcp_mode` (`"drop"` \| `"reset"`), `duration_sec` | `clear_tcp_fault`, `restore_traffic` | Unconditionally blocks SSH port `22` and active C2 host:port; enforces `protected_ports` & `PROTECTED_CIDR`; High-Blast maintenance window; `max_host_fault_duration_sec` |
+
+---
+
+## Optional Kubernetes Faults (`AGENT_MODE=kubernetes`)
+
+When an operator explicitly opts in with `AGENT_MODE=kubernetes` (or `--k8s`), `chaos-agent` exposes three local-node Kubernetes primitives while default `AGENT_MODE=host` initializes zero Kubernetes clients:
+
+| SRE Display Name | Action ID | Underlying Mechanism | Key Parameters | Rollback Action | Guardrails |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Kubernetes Pod Kill** | `k8s_pod_kill` | Kubernetes API pod deletion scoped to local node | `k8s_namespace`, `k8s_pod_name` or `k8s_label_selector` | Synchronous *(emits `RollbackAck`)* | Unconditionally blocks `kube-system`, `kube-public`, `kube-node-lease`, self pod, and namespaces outside `K8S_ALLOWED_NAMESPACES`; High-Blast maintenance window |
+| **Kubernetes Container Pause** | `k8s_container_pause` | Linux cgroup v2 `cgroup.freeze` on local container | `k8s_namespace`, `k8s_pod_name` / `k8s_label_selector`, `k8s_container_name`, `duration_sec` | `k8s_container_unpause`, `restore_traffic` *(auto-thawed by safety fuse)* | Same immutable namespace & self-pod guardrails; High-Blast maintenance window |
+| **Kubernetes Pod Netem** | `k8s_pod_netem` | Pod network namespace `tc netem` delay/loss | `k8s_namespace`, `k8s_pod_name` / `k8s_label_selector`, `latency_ms`, `loss_pct`, `duration_sec` | `k8s_clear_pod_netem`, `restore_traffic` | Rejects `hostNetwork` pods and protected system namespaces |
+
+---
+
+## Universal Recovery (`restore_traffic`)
+
+Dispatching `restore_traffic` executes every registered cleanup hook (`network`, `host_stress`, `host_disk`, `network_l7`, and `k8s` when active), clears active steady-state assertions, restores FRR BGP neighbors, and emits a `RollbackAck` (`reason: "operator_restore"`). Recovery actions (`restore_traffic`, `restore_bgp_peer`, `k8s_container_unpause`, `k8s_clear_pod_netem`, and every `clear_*` command) are **never** blocked by governance policies, maintenance windows, quotas, or rate limits.
+
+## Next Steps
+
+- Chain faults into repeatable automated drills with [Scenarios & CI Chaos Gate](/guides/scenarios-and-ci-gates/).
+- Review audit verification and compliance evidence packs in [Compliance & Observability](/guides/compliance-and-observability/).
