@@ -1,19 +1,165 @@
 ---
 title: Scenarios & CI Chaos Gate
-description: Automated fault scenarios, steady-state assertions, Guided Game Days, and CI/CD resilience gating with healtest-cli.
-sidebar:
-  badge:
-    text: Preview
-    variant: note
+description: Build multi-step chaos scenarios with steady-state assertions, auto-abort safety, resilience scorecards, and CI/CD pass/fail gating using healtest-cli.
 ---
 
-:::note[Expanded Guide In Progress]
-Complete scenario authoring guides, steady-state assertion threshold examples, and GitHub Actions Chaos Gate workflows are being expanded.
+HealTest turns ad-hoc fault injections into repeatable **Chaos Scenarios** evaluated continuously against **Steady-State Assertions**, scored objectively from `0` to `100`, and enforced automatically inside CI/CD pipelines via `healtest-cli`.
+
+---
+
+## Multi-Step Chaos Scenarios
+
+A scenario combines an ordered sequence of fault steps (`ScenarioStep`) with steady-state assertions (`ScenarioAssertion`) and an optional `auto_abort_on_breach` guardrail. New workspaces are pre-seeded with three baseline templates in **`/scenarios`**:
+
+1. **Simulate Degraded Undersea Cable:** `inject_latency` (`15s`) → `add_jitter` (`15s`) → `restore_traffic` (`5s`), asserting `Max RTT Latency <= 250ms`.
+2. **ISP BGP Flap Storm:** `flap_bgp_route` (`3` flaps, `5s` interval) → `simulate_primary_link_cut` (`15s`) → `restore_traffic` (`5s`), asserting critical `Max BGP Convergence <= 2500ms`.
+3. **Partial Packet Drops during Peak Traffic:** `inject_packet_loss` (`15s`) → `corrupt_packets` (`15s`) → `restore_traffic` (`5s`), asserting `Max RTT Latency <= 300ms`.
+
+Custom scenarios can combine any network, BGP, host resource, or L7 dependency action from the [Fault Catalog](/reference/fault-catalog/) via **`/scenarios`** or `POST /api/scenarios`.
+
+---
+
+## Steady-State Assertions & Auto-Abort
+
+When a scenario starts, the Control Plane dispatches `set_assertions` to participating agents and evaluates hypotheses continuously throughout the run (every `2s` on the agent via `AssertionFrame`, plus every `1s` server-side for BGP and telemetry checks):
+
+| Assertion Property | Field Name | Evaluation Rule |
+| :--- | :--- | :--- |
+| **Max RTT Latency** | `max_latency_ms` | Passes when `observed <= max_latency_ms`. Non-critical breaches within `1.25×` of the budget return `DEGRADED`; critical breaches or latencies above `1.25×` return `FAIL` |
+| **Expected HTTP Status** | `expected_http_status` | Exact HTTP status match (for example, `200`). Any mismatch or dropped probe returns `FAIL` |
+| **Expected DNS Answer** | `expected_dns_answer` | Accepts `"non_empty"`, an exact IP/record match, or a CIDR prefix (for example, `192.0.2.0/24`) |
+| **Max BGP Convergence** | `max_bgp_convergence_ms` | Fails if measured FIB re-convergence (`convergence_ms`) exceeds the millisecond ceiling |
+| **Minimum BGP Peers** | `min_active_bgp_peers` | Fails if established FRR BGP peer count drops below the floor |
+| **Critical Flag** | `critical` (`bool`) | Marks an assertion as a hard blast-radius stop condition |
+
+### Auto-Abort & Immediate Rollback
+
+When `auto_abort_on_breach: true` is enabled on a scenario and any **`critical: true`** assertion returns `FAIL`:
+
+1. The scenario runner halts remaining steps immediately.
+2. It dispatches `restore_traffic` and `clear_assertions` to all participating agents.
+3. The resulting scorecard records `aborted_early: true` and `abort_reason`, and assigns the final verdict **`FAILED`** so CI pipelines block promotion immediately.
+
+---
+
+## Resilience Scorecards & Verdicts
+
+Every completed scenario generates a `ResilienceReport` scorecard with a `0–100` score, letter grade (`A`–`F`), empirical MTTR, SLA status, and overall verdict (`PASS` / `DEGRADED` / `FAILED`).
+
+### Objective Score Calculation
+
+- **Complete Unrecovered Blackhole (`100%` loss, or unrecovered drop with `>= 80%` loss):** Immediately scores **`0 / 100` (Grade `F`)** with `sla_breached: true`.
+- **Degradation Penalties (from a `100` baseline, clamped to `0..100`):**
+  - **Latency Delta:** `-(max_latency_ms - baseline_latency_ms) / 10`
+  - **Packet Loss:** `-(avg_packet_loss_pct × 2)`
+  - **MTTR Recovery Penalty:** `-10` if `mttr_seconds > 5.0`, or `-20` if `mttr_seconds > 10.0`
+  - **Unrecovered Drop Penalty:** `-30` if traffic did not recover by the end of the window
+- **SLA Breach Condition:** `sla_breached` is `true` if `overall_score < 70`, `mttr_seconds > 5.0`, `avg_packet_loss_pct > 15.0`, or the link failed to recover.
+
+### Letter Grades & Verdict Matrix
+
+| Score Range | Grade | Verdict Rules (`PASS` / `DEGRADED` / `FAILED`) |
+| :--- | :---: | :--- |
+| `90–100` | **`A`** | **`PASS`** when `overall_score >= 85`, SLA is met, `aborted_early` is `false`, and all assertions pass |
+| `80–89` | **`B`** | **`DEGRADED`** when no critical assertion failed and SLA was met, but `overall_score < 85` or a non-critical assertion returned `DEGRADED` / `FAIL` |
+| `70–79` | **`C`** | **`DEGRADED`** (or **`FAILED`** if SLA breached or a critical assertion failed) |
+| `60–69` | **`D`** | **`FAILED`** (score below `70` always triggers SLA breach and `FAILED` verdict) |
+| `0–59` | **`F`** | **`FAILED`** |
+
+---
+
+## CI/CD Chaos Gate Integration (`healtest-cli`)
+
+### 1. Mint a `ci`-Scoped API Key
+
+Open **`/settings/security`** → **API Keys** and create a key with **`ci`** scope. A `ci`-scoped `ht_live_...` key is restricted to `/api/ci/trigger`, `/api/ci/status`, and read-only audit/report verification—it cannot modify governance policies, users, or workspace settings.
+
+:::danger[Never Pass API Keys as CLI Arguments]
+Always pass credentials to `healtest-cli` through the **`HEALTEST_API_KEY`** environment variable (or CI secret `env:` mapping). Passing secrets via command-line flags exposes tokens in host process tables (`ps aux`), shell history, and CI command traces.
 :::
 
-## Overview
+### 2. CLI Options & Environment Variables
 
-- **Multi-Step Scenarios & Steady-State Assertions:** Combine sequential fault injections with agent-evaluated steady-state probes (`set_assertions` → `AssertionFrame` verdicts) to validate HTTP status codes, DNS answers, and latency budgets automatically during failover.
-- **CI/CD Resilience Gating:** Run repeatable pass/fail resilience checks from CI pipelines using `healtest-cli`, always supplying credentials via the `HEALTEST_API_KEY` environment variable rather than CLI flags.
+`healtest-cli run` triggers `POST /api/ci/trigger`, polls `GET /api/ci/status` every `2s` until completion, prints the scorecard (`text` or `json`), and returns a deterministic exit code:
 
-See the [Wire Protocol Reference](/agent/wire-protocol/#steady-state-assertions-assertionframe) for the `AssertionSpec` and `AssertionFrame` schemas.
+| Flag | Environment Variable | Default | Description |
+| :--- | :--- | :--- | :--- |
+| *(env only recommended)* | `HEALTEST_API_KEY` | *(required)* | `ci`-scoped `ht_live_...` API key sent via `Authorization: Bearer` and `X-API-Key` |
+| `--c2-url` | `HEALTEST_C2_URL` | `http://localhost:8080` | HealTest Control Plane base URL (use `https://` in staging/production) |
+| `--scenario` | `HEALTEST_SCENARIO` | `1` | Scenario numeric ID or exact template name |
+| `--target` | `HEALTEST_TARGET` | `ALL` | Target agent name, prefix, or `ALL` |
+| `--min-score` | `HEALTEST_MIN_SCORE` | `80` | Minimum passing Resilience Score (`0–100`) |
+| `--timeout` | `HEALTEST_TIMEOUT` | `300` | Maximum execution timeout in seconds |
+| `--output` | `HEALTEST_OUTPUT` | `text` | Output format: `text` (formatted scorecard) or `json` (machine-readable report) |
+
+### 3. Deterministic Exit Codes
+
+| Exit Code | Meaning | Pipeline Behavior |
+| :---: | :--- | :--- |
+| **`0`** | **Passed** — Verdict is not `FAILED`, not aborted early, `overall_score >= min-score`, and SLA met | Allow staging/production promotion |
+| **`1`** | **Chaos Gate Rejected** — Verdict `FAILED`, critical assertion auto-abort, `overall_score < min-score`, or SLA breached | Block deployment |
+| **`2`** | **Execution / Configuration Error** — Invalid flags, C2 unreachable, HTTP 4xx/5xx, or timeout exceeded | Fail job and alert platform team |
+
+### 4. Local Terminal Invocation
+
+```bash
+export HEALTEST_API_KEY="<YOUR_CI_API_KEY>"
+
+healtest-cli run \
+  --c2-url "https://c2.example.com" \
+  --scenario "ISP BGP Flap Storm" \
+  --target "router-1-probe" \
+  --min-score 85 \
+  --timeout 180 \
+  --output text
+```
+
+### 5. GitHub Actions Chaos Gate Workflow
+
+Supply `HEALTEST_API_KEY` strictly inside the step `env:` block using GitHub Actions encrypted secrets (`secrets.HEALTEST_API_KEY`):
+
+```yaml title=".github/workflows/chaos-gate.yml"
+name: Staging Resilience Chaos Gate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [staging]
+
+permissions:
+  contents: read
+
+jobs:
+  resilience-gate:
+    name: Run HealTest BGP Failover Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Execute Chaos Scenario via healtest-cli
+        env:
+          HEALTEST_API_KEY: ${{ secrets.HEALTEST_API_KEY }}
+          HEALTEST_C2_URL: ${{ vars.HEALTEST_C2_URL }}
+        run: |
+          healtest-cli run \
+            --scenario "ISP BGP Flap Storm" \
+            --target "staging-edge-1" \
+            --min-score 85 \
+            --timeout 180 \
+            --output json | tee resilience-scorecard.json
+
+      - name: Upload Scorecard Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: healtest-resilience-scorecard
+          path: resilience-scorecard.json
+```
+
+:::tip[Pair Chaos Gates with Audit Verification]
+Add a follow-up step running `healtest-cli audit verify --c2-url "$HEALTEST_C2_URL"` (reusing `HEALTEST_API_KEY` from `env:`) to assert cryptographic integrity of the audit trail alongside your resilience scorecard.
+:::
+
+## Next Steps
+
+- Export signed DORA, NIS2, ISO 27001, and SOC 2 evidence packs in [Compliance & Observability](/guides/compliance-and-observability/).
+- Review all available fault actions and safety caps in the [Fault Catalog](/reference/fault-catalog/).
