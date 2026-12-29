@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="512" height="512">
+  <!-- Autonomous routing pillars -->
+  <rect fill="#0a0a0a" x="20" y="18" width="24" height="124" />
+  <rect fill="#0a0a0a" x="116" y="18" width="24" height="124" />
+
+  <!-- Central healing cross -->
+  <rect fill="#0a0a0a" x="52" y="70" width="56" height="20" />
+  <rect fill="#0a0a0a" x="70" y="52" width="20" height="56" />
+</svg>

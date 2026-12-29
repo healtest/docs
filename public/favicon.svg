@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="512" height="512">
+  <style>
+    .mark-fill {
+      fill: #0a0a0a;
+    }
+    @media (prefers-color-scheme: dark) {
+      .mark-fill {
+        fill: #fafafa;
+      }
+    }
+  </style>
+
+  <!-- Autonomous routing pillars -->
+  <rect class="mark-fill" x="20" y="18" width="24" height="124" />
+  <rect class="mark-fill" x="116" y="18" width="24" height="124" />
+
+  <!-- Central healing cross -->
+  <rect class="mark-fill" x="52" y="70" width="56" height="20" />
+  <rect class="mark-fill" x="70" y="52" width="20" height="56" />
+</svg>
