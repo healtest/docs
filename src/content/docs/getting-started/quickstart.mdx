@@ -1,0 +1,124 @@
+---
+title: 2-Minute Sandbox Quickstart
+description: Boot the isolated 10.10.10.0/24 FRRouting BGP sandbox lab, verify live telemetry, and trigger an auto-reverting failover in two minutes.
+---
+
+[`HealTest/sandbox`](https://github.com/HealTest/sandbox) provides a self-contained Docker Compose lab (`10.10.10.0/24`) with three FRRouting (FRR) eBGP routers, an edge target node, an HTTP echo/health target service (`demo-app`), and a pre-configured `chaos-agent`. It runs identically on `linux/amd64` and `linux/arm64` (including Apple Silicon and Raspberry Pi 5) without touching production networks.
+
+## Prerequisites
+
+- **Docker Engine** and **Docker Compose v2**
+- A reachable **HealTest Control Plane** (local or remote TLS endpoint)
+- `jq` or `python3` installed locally for `./verify-lab.sh` FRR JSON checks
+
+### Sandbox Lab Inventory (`10.10.10.0/24`)
+
+| Container | Static IP | Role / BGP Policy |
+| :--- | :--- | :--- |
+| `sandbox-chaos-agent` | `10.10.10.10` | Pre-built `ghcr.io/healtest/chaos-agent` running probes, `tc`/`iptables` faults, and CLI `vtysh` BGP control |
+| `router-1` | `10.10.10.11` | Edge router (`AS 65001`, loopback `1.1.1.1/32`); `route-map PREFER_PRIMARY` sets `Local-Pref 200` for `router-2` |
+| `router-2` | `10.10.10.12` | Primary transit router (`AS 65002`, loopback `2.2.2.2/32`) advertising `10.10.10.254/32` |
+| `router-3` | `10.10.10.13` | Backup transit router (`AS 65003`, loopback `3.3.3.3/32`, `Local-Pref 100`) advertising `10.10.10.254/32` |
+| `edge-firewall` | `10.10.10.254` | Target edge node answering ICMP and forwarding TCP `:8080` → `10.10.10.200:8088` |
+| `demo-app` | `10.10.10.200` | Minimal non-root HTTP service (`:8088`, published on `127.0.0.1:8088`) exposing `/health` and `/echo` |
+
+## Step 1: Mint an Agent-Scoped API Key
+
+1. Sign in to your HealTest Web Console and open **`/settings/security`** (or launch the in-console **Onboarding Wizard**).
+2. Under **API Keys**, create a new key with **`agent`** scope.
+3. Copy the generated `ht_live_...` token immediately—it is displayed once.
+
+:::caution[Keep API Keys Out of Git]
+Store your `ht_live_...` token strictly in the untracked `.env` file (`sandbox/.gitignore` ignores `.env`). Never commit credentials or pass keys inline on shared shell histories.
+:::
+
+## Step 2: Clone `HealTest/sandbox` and Boot the Lab
+
+Clone the sandbox repository and copy `.env.example` to `.env`:
+
+```bash
+git clone https://github.com/HealTest/sandbox.git
+cd sandbox
+cp .env.example .env
+```
+
+Edit `.env` with your Control Plane WebSocket URL and agent API key:
+
+```dotenv title=".env"
+# Local Control Plane (non-TLS dev only)
+HEALTEST_C2_URL=ws://host.docker.internal:8080/ws/agent
+HEALTEST_API_KEY=<YOUR_AGENT_API_KEY>
+ALLOW_INSECURE_WS=true
+
+# Agent identity & default lab target
+HEALTEST_AGENT_NAME=router-1-probe
+HEALTEST_TARGET_IP=10.10.10.254
+
+# Optional host loopback port for demo-app (/health, /echo)
+DEMO_APP_PORT=8088
+```
+
+:::note[Connecting to a Remote TLS Control Plane]
+If your HealTest Control Plane is exposed over HTTPS/WSS, set `HEALTEST_C2_URL=wss://<YOUR_C2_HOST>/ws/agent` and `ALLOW_INSECURE_WS=false`. Only enable `ALLOW_INSECURE_WS=true` for local `ws://` lab development.
+:::
+
+Start the 6-container topology and run the automated verification script:
+
+```bash
+./run-lab.sh && ./verify-lab.sh
+```
+
+`./verify-lab.sh` confirms four gates automatically:
+
+1. All 6 containers (`router-1`, `router-2`, `router-3`, `demo-app`, `edge-firewall`, `sandbox-chaos-agent`) are running without crash-looping.
+2. Both eBGP sessions on `router-1` (`AS 65001`) reach **`Established`** (`10.10.10.12` AS `65002` and `10.10.10.13` AS `65003`).
+3. The active FIB route for `10.10.10.254/32` selects primary next-hop **`10.10.10.12`** (`Local-Pref 200`).
+4. `sandbox-chaos-agent` reaches `10.10.10.254` via ICMP and HTTP `200 OK` (`http://10.10.10.254:8080/health`), host `http://127.0.0.1:8088/health` returns `{"status":"ok"}`, and the agent registers with C2.
+
+## Step 3: Verify Live Telemetry in the Console
+
+Open **`/monitor`** or **`/topology`** in your HealTest Web Console and confirm:
+
+- Agent **`router-1-probe`** is connected and reporting **`UP`** against `10.10.10.254`.
+- **Active BGP Peers** displays **`2`** (`router-2` primary `Local-Pref 200`, `router-3` backup `Local-Pref 100`).
+- **Active Route** displays **`10.10.10.12`** (`Path A (router-2 Primary)`).
+
+You can also inspect the FRR routing table directly from your terminal:
+
+```bash
+docker exec router-1 vtysh -c "show ip bgp summary"
+docker exec router-1 vtysh -c "show ip route 10.10.10.254"
+```
+
+## Step 4: Trigger Dual-Path BGP Failover with the 15s Auto-Stop Timer
+
+1. Open **`/chaos`** (or the Quick Faults rail on `/monitor`) and select agent **`router-1-probe`**.
+2. Confirm the **Auto-Stop Timer** is set to **`15s`**.
+3. Click **Switch to Backup Router** (`simulate_primary_link_cut`).
+4. Watch live failover and automatic rollback:
+   - `router-1` administratively shuts down BGP peer `10.10.10.12` (`Idle (Admin)`).
+   - Active traffic shifts immediately to **`10.10.10.13`** (`router-3` Backup, `Path B`), while `demo-app` remains healthy (`curl -sf http://127.0.0.1:8088/health`).
+   - Do not click restore—after **15 seconds**, `sandbox-chaos-agent`'s local safety fuse fires automatically, re-enables peer `10.10.10.12`, swings traffic back to `router-2` (`Local-Pref 200`), and logs a `rollback_ack` event (`reason: "fuse_expired"`, `success: true`) in **`/logs`**.
+
+:::tip[Inspect Failover Live in Terminal]
+While the 15-second failover is active, run `docker exec router-1 vtysh -c "show ip route 10.10.10.254"` to observe next-hop `10.10.10.13`, or stream live pings across all lab nodes with `./telemetry.sh`.
+:::
+
+## Resetting or Stopping the Lab
+
+| Command | Effect |
+| :--- | :--- |
+| `./reset-lab.sh` | Soft reset: un-shuts BGP neighbors on `router-1`, flushes `tc`/`iptables` rules in `sandbox-chaos-agent`, and re-runs `./verify-lab.sh` |
+| `./reset-lab.sh --hard` | Hard reset: recreates all containers cleanly (`docker compose down && docker compose up --build -d`) and re-verifies |
+| `docker compose down` | Stops and removes all sandbox containers and the `10.10.10.0/24` bridge network |
+
+## Troubleshooting
+
+- **Agent exits with `refusing unencrypted ws://`:** Ensure `ALLOW_INSECURE_WS=true` is set in `.env` when using a local `ws://` Control Plane URL, or switch `HEALTEST_C2_URL` to `wss://...` with `ALLOW_INSECURE_WS=false`.
+- **Agent cannot reach local C2 on Linux / Raspberry Pi 5:** Verify your local C2 server listens on `0.0.0.0:8080` (not `127.0.0.1` only) and that your host firewall permits traffic from Docker bridge `10.10.10.0/24` to port `8080`.
+
+## Next Steps
+
+- Deploy the agent on standalone Linux servers or clusters with the [Agent Installation Guide](/agent/installation/).
+- Audit every JSON frame exchanged over `/ws/agent` in the [Wire Protocol Reference](/agent/wire-protocol/).
+- Explore the safety fuse and capability boundaries in the [Security & Safety Model](/security/safety-model/).

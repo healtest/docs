@@ -1,0 +1,77 @@
+---
+title: Introduction & Architecture
+description: How HealTest separates its Control Plane from the outbound-only Open-Edge Data Plane to deliver bounded network chaos engineering and live BGP observability.
+---
+
+HealTest is a real-time network chaos engineering and BGP failover observability platform. It pairs a centralized **Control Plane** with an auditable, Apache 2.0 **Open-Edge Data Plane** (`HealTest/chaos-agent`) so network and SRE teams can inject bounded Linux kernel and BGP routing faults, observe live multi-protocol telemetry, and verify recovery times without opening inbound firewall ports on target hosts.
+
+## Control Plane vs. Open-Edge Data Plane
+
+Every `chaos-agent` initiates an **outbound-only** encrypted WebSocket (`wss://`) connection to `/ws/agent`. Target nodes never expose listening control sockets, and all destructive faults remain bounded locally by an agent-side safety fuse even if the control plane becomes unreachable.
+
+```text
+  ┌──────────────────────────┐            ┌──────────────────────────────────────────────┐
+  │  Operator Browser / CI   │  HTTPS     │           HealTest Control Plane             │
+  │  • Web Console (/monitor,│ :443       │  • Web Console (Next.js App Router)          │
+  │    /topology, /chaos)    ├───────────▶│  • Go HTTP/WebSocket C2 Server               │
+  │  • healtest-cli / Gate   │ /api/*     │    (/api/* + /ws/agent)                      │
+  └──────────────────────────┘            │  • Storage (SQLite default / PostgreSQL)     │
+                                          │  • Governance, RBAC & Audit Hash Chain       │
+                                          │  • MTTR & Resilience Scoring Engine          │
+                                          └──────────────────────▲───────────────────────┘
+                                                                 │
+                                     Outbound-only wss:// :443   │  (/ws/agent)
+                                     Auth: Bearer ht_live_...    │  Zero inbound ports on target
+                                                                 │
+                       ┌─────────────────────────────────────────┴────────────────────────────────────┐
+                       │                                                                              │
+       ┌───────────────┴──────────────────┐                    ┌──────────────────────────────────────┴──┐
+       │   Open-Edge Data Plane Nodes     │                    │       Sandbox Lab (HealTest/sandbox)    │
+       │   HealTest/chaos-agent (Apache2) │                    │       Isolated 10.10.10.0/24 Docker     │
+       │   • Linux VM / Docker / ARM64    │                    │       • 3× FRRouting BGP Routers        │
+       │   • tc netem / tc tbf / iptables │                    │         (router-1/2/3, AS 65001–65003)  │
+       │   • CLI-only FRR vtysh control   │                    │       • edge-firewall (10.10.10.254)    │
+       │   • Autonomous 15s Safety Fuse   │                    │       • demo-app HTTP service (:8088)   │
+       └──────────────────────────────────┘                    └─────────────────────────────────────────┘
+```
+
+### Architectural Boundaries
+
+- **Control Plane:** Hosts the authenticated operator Web Console (`/monitor`, `/topology`, `/chaos`, `/scenarios`, `/logs`, `/settings/*`), the Go HTTP/WebSocket C2 server (`/api/*` and `/ws/agent`), operational and authentication storage, chaos governance policies (maintenance windows, blast-radius confirmation, RBAC), tamper-evident forensic audit logging, and resilience scoring.
+- **Open-Edge Data Plane ([`HealTest/chaos-agent`](https://github.com/HealTest/chaos-agent), Apache 2.0):** Ships as a standalone Linux binary and multi-architecture container image (`ghcr.io/healtest/chaos-agent` for `linux/amd64` and `linux/arm64`). The agent authenticates outbound with a scoped `ht_live_...` API key, streams synthetic probe and BGP routing telemetry every 2 seconds, and enforces local rollback timers independently of the control plane. See the [Agent Installation Guide](/agent/installation/) and [Wire Protocol Reference](/agent/wire-protocol/).
+- **Sandbox Lab ([`HealTest/sandbox`](https://github.com/HealTest/sandbox), MIT):** Provides a self-contained `10.10.10.0/24` Docker Compose topology with three FRRouting BGP routers and a non-root HTTP echo/health target (`demo-app`) for zero-risk local evaluation. Follow the [2-Minute Sandbox Quickstart](/getting-started/quickstart/) to run it.
+- **Static Documentation (`docs.healtest.dev`, MIT):** Compiles to static assets with offline search and deploys independently to static edge hosting—zero runtime backend and zero tracking cookies.
+
+:::note[FRRouting GPL-2.0 Separation]
+FRRouting (`quay.io/frrouting/frr`, GPL-2.0-or-later) runs strictly inside isolated router containers in `HealTest/sandbox` and is driven exclusively via CLI subprocess calls (`vtysh`) from `HealTest/chaos-agent`. Neither the Control Plane nor `chaos-agent` links against FRR libraries.
+:::
+
+## Closed-Loop Workflow: Observe → Inject → Verify
+
+Rather than splitting uptime monitoring, fault injection, and recovery auditing across unrelated scripts, HealTest executes all three stages inside one continuous loop:
+
+1. **Observe:** Connected agents run concurrent multi-protocol probes (`icmp`, `tcp`, `http`/`https` with DNS/TCP/TLS timing breakdown, and `dns`), query FRRouting BGP neighbor counts and FIB active next-hops, run pairwise mesh latency/loss/jitter checks, and capture hop-by-hop `traceroute` path traces on route shifts.
+2. **Inject:** Operators or scheduled scenarios dispatch a bounded `FaultCommand` over `/ws/agent` (for example, `Inject Latency`, `Packet Loss (20%)`, `Bandwidth Cap (tbf)`, `Switch to Backup Router`, host stress, or L7 DNS/TCP faults). Every destructive command arms the agent's local safety fuse (`DEFAULT_SAFETY_FUSE_SEC=15`) and C2-disconnect dead-man's switch (`DISCONNECT_ROLLBACK_SEC=15`) while preserving the active C2 control-plane TCP route.
+3. **Verify:** While a fault runs, the agent evaluates active steady-state assertions (`AssertionFrame`) every 2 seconds, tracks BGP FIB convergence duration (`convergence_ms`), and emits a signed `RollbackAck` frame upon auto-rollback or operator restoration. The Control Plane computes MTTR, records the tamper-evident audit entry, and updates scenario resilience scores.
+
+:::tip[Safety First]
+If network impairment severs the WebSocket link between an agent and the Control Plane, the agent automatically rolls back all active faults within `DISCONNECT_ROLLBACK_SEC` (default `15s`) and queues the `RollbackAck` (`reason: "c2_disconnected"`) to flush upon reconnection. See the [Security & Safety Model](/security/safety-model/) for full guardrails.
+:::
+
+## Storage & Deployment Modes
+
+The Control Plane separates **operational telemetry** (probes, scenarios, audit logs, alerts) from **authentication state** (operator accounts, Argon2id password hashes, TOTP 2FA secrets, sessions, RBAC roles, and scoped `ht_live_...` API keys). Both stores support two deployment modes without application changes:
+
+| Mode | Operational Store | Authentication Store | Intended Footprint |
+| :--- | :--- | :--- | :--- |
+| **Zero-Config SQLite** *(Default)* | Embedded SQLite (`DB_PATH`) | Isolated SQLite (`AUTH_DB_PATH`) | Local labs, single-node edge hosts, and Raspberry Pi 5 deployments—zero external database process required |
+| **PostgreSQL** | Managed PostgreSQL via `DB_URL` | Isolated PostgreSQL via `AUTH_DB_URL` | Multi-tenant VPS or cloud deployments requiring centralized backups, HA storage, and TLS (`sslmode=require`) |
+
+When `DB_URL` or `AUTH_DB_URL` is configured, PostgreSQL takes precedence automatically over the local SQLite file path. Public unauthenticated endpoints (`/status`, `/privacy`, `/api/health`) mask internal node IPs and private topology while setting zero cookies.
+
+## Next Steps
+
+- Run your first BGP failover test in under two minutes with the [2-Minute Sandbox Quickstart](/getting-started/quickstart/).
+- Deploy `chaos-agent` on Linux VMs, Docker hosts, or ARM64 nodes via the [Agent Installation Guide](/agent/installation/).
+- Inspect every WebSocket JSON frame in the [Wire Protocol Reference](/agent/wire-protocol/).
+- Review capabilities, safety fuses, and governance rules in the [Security & Safety Model](/security/safety-model/).

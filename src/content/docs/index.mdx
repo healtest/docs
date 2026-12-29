@@ -1,0 +1,55 @@
+---
+title: HealTest Documentation
+description: Real-time network chaos engineering, FRRouting BGP failover observability, and open-edge chaos-agent documentation.
+template: splash
+hero:
+  title: HealTest Documentation
+  tagline: Real-time network chaos engineering and BGP observability—bounded fault injection, live routing telemetry, and automated recovery verification.
+  actions:
+    - text: 2-Minute Sandbox Quickstart
+      link: /getting-started/quickstart/
+      icon: right-arrow
+      variant: primary
+    - text: Architecture Overview
+      link: /getting-started/architecture/
+      variant: secondary
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+## Start Here
+
+<CardGrid>
+  <LinkCard
+    title="Introduction & Architecture"
+    description="How the Control Plane, outbound-only Open-Edge Data Plane, closed-loop Observe → Inject → Verify workflow, and SQLite/PostgreSQL storage modes fit together."
+    href="/getting-started/architecture/"
+  />
+  <LinkCard
+    title="2-Minute Sandbox Quickstart"
+    description="Boot the isolated 10.10.10.0/24 3-router FRRouting BGP lab, confirm live telemetry, and trigger an auto-reverting failover in under two minutes."
+    href="/getting-started/quickstart/"
+  />
+  <LinkCard
+    title="Agent Installation Guide"
+    description="Deploy ghcr.io/healtest/chaos-agent across Linux amd64/arm64 hosts using Docker, Docker Compose, or native systemd with full environment variable reference."
+    href="/agent/installation/"
+  />
+  <LinkCard
+    title="Security & Safety Model"
+    description="Outbound-only wss:// transport, least-privilege Linux capabilities, autonomous 15-second dead-man's switch rollback, and governance guardrails."
+    href="/security/safety-model/"
+  />
+</CardGrid>
+
+## Open-Edge Components
+
+HealTest separates its control plane from auditable open-source edge components that run inside your infrastructure:
+
+| Repository | License | Role |
+| :--- | :--- | :--- |
+| [`HealTest/chaos-agent`](https://github.com/HealTest/chaos-agent) | Apache 2.0 | Lightweight Linux edge daemon (`linux/amd64` & `linux/arm64`), multi-arch GHCR container image, and shared `pkg/protocol` v1.0 wire module |
+| [`HealTest/sandbox`](https://github.com/HealTest/sandbox) | MIT | Zero-risk `10.10.10.0/24` 3-router FRRouting dual-path eBGP Docker lab and HTTP echo/health target service |
+| [`HealTest/docs`](https://github.com/HealTest/docs) | MIT | Static documentation site (`docs.healtest.dev`) with offline search and zero tracking cookies |
+
+Looking for exact JSON WebSocket frames? Jump straight to the [Wire Protocol Reference](/agent/wire-protocol/).
